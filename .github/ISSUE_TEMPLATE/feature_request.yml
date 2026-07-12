@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a quest, mechanic, config option, or compatibility improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to add?
+      description: Describe the feature or quest idea.
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Why would it improve the mod?
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Quest
+        - Daily quest
+        - Chunk expansion
+        - Multiplayer
+        - Config
+        - Compatibility
+        - Other
+    validations:
+      required: true
+

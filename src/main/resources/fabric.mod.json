@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "chunkbound",
+  "version": "${version}",
+  "name": "Onechunk Odyssey",
+  "description": "A Fabric challenge mod where quests unlock new chunks around a one-chunk world.",
+  "authors": [
+    "Onechunk Odyssey contributors"
+  ],
+  "contact": {},
+  "license": "Apache-2.0",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.chunkbound.ChunkboundMod"
+    ],
+    "client": [
+      "com.chunkbound.client.ChunkboundClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

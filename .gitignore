@@ -1,0 +1,41 @@
+# Gradle
+.gradle/
+build/
+out/
+
+# Minecraft run directories
+run/
+runs/
+logs/
+crash-reports/
+server.properties
+eula.txt
+banned-ips.json
+banned-players.json
+ops.json
+usercache.json
+whitelist.json
+world/
+world_nether/
+world_the_end/
+
+# IDEs
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+
+# Local/debug artifacts
+backups/
+.codebase-memory/
+thread-dump-*.txt
+schematic.json
+ВСЕ ИДЕИ.txt
+СПИСОК ЗАДАНИЙ.txt

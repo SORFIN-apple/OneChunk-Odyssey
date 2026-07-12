@@ -1,0 +1,77 @@
+name: Bug report
+description: Report a crash, broken quest, chunk issue, or gameplay bug.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please test with the latest release before submitting.
+  - type: input
+    id: mod-version
+    attributes:
+      label: Onechunk Odyssey version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: minecraft-version
+    attributes:
+      label: Minecraft version
+      placeholder: "1.21.1"
+    validations:
+      required: true
+  - type: input
+    id: fabric-loader
+    attributes:
+      label: Fabric Loader version
+      placeholder: "0.16.x / 0.19.x"
+    validations:
+      required: true
+  - type: input
+    id: fabric-api
+    attributes:
+      label: Fabric API version
+      placeholder: "0.116.13+1.21.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Singleplayer
+        - Dedicated server
+        - LAN
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a new world
+        2. Complete ...
+        3. Use ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash report
+      description: Paste relevant logs here or attach the file in the issue.
+      render: text
+
