@@ -4,7 +4,7 @@
 
 ## Testing
 
-- [ ] `./gradlew build`
+- [ ] `./gradlew check build`
 - [ ] Tested in singleplayer
 - [ ] Tested on dedicated server
 

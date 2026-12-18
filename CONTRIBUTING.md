@@ -25,19 +25,19 @@ Please include:
 ## Pull Requests
 
 - Keep changes focused.
-- Run `./gradlew build` before opening a PR.
+- Run `./gradlew check build` before opening a PR.
 - Avoid unrelated formatting-only changes.
-- Do not change the internal mod id `chunkbound` without discussing migration first.
+- Do not change the internal mod id `onechunk` without discussing migration first.
 
 ## Development Setup
 
 ```bash
-./gradlew build
+./gradlew check build
 ```
 
 On Windows:
 
 ```powershell
-.\gradlew.bat build
+.\gradlew.bat check build
 ```
 

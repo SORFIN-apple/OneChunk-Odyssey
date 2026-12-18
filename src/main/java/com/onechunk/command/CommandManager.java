@@ -21,24 +21,34 @@ import static net.minecraft.server.command.CommandManager.argument;
 import static net.minecraft.server.command.CommandManager.literal;
 
 public final class CommandManager {
+    private static final int MAX_ADD_CHUNKS = 1000;
+    private static final int MAX_EXPAND_AMOUNT = 16;
+
     private CommandManager() {
     }
 
     public static void register(ConfigManager configManager, StorageManager storageManager, QuestManager questManager, BorderManager borderManager, VoidChunkManager voidChunkManager, MessageManager messageManager) {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> dispatcher.register(literal("onechunk")
-                .requires(source -> PermissionUtil.has(source, "onechunk.status", 0))
-                .executes(ctx -> openOrStatus(ctx.getSource(), questManager, messageManager, 0))
+                .requires(source -> PermissionUtil.has(source, "onechunk.status", 0)
+                        || PermissionUtil.has(source, "onechunk.admin", 2)
+                        || PermissionUtil.has(source, "onechunk.reload", 2))
+                .executes(ctx -> openOrStatus(ctx.getSource(), questManager, 0))
                 .then(literal("ui")
-                        .executes(ctx -> openOrStatus(ctx.getSource(), questManager, messageManager, 0))
+                        .requires(source -> PermissionUtil.has(source, "onechunk.status", 0))
+                        .executes(ctx -> openOrStatus(ctx.getSource(), questManager, 0))
                         .then(argument("tab", IntegerArgumentType.integer(0, 3))
-                                .executes(ctx -> openOrStatus(ctx.getSource(), questManager, messageManager, IntegerArgumentType.getInteger(ctx, "tab")))))
+                                .executes(ctx -> openOrStatus(ctx.getSource(), questManager, IntegerArgumentType.getInteger(ctx, "tab")))))
                 .then(literal("status")
+                        .requires(source -> PermissionUtil.has(source, "onechunk.status", 0))
                         .executes(ctx -> status(ctx.getSource(), configManager, questManager, messageManager)))
                 .then(literal("quest")
+                        .requires(source -> PermissionUtil.has(source, "onechunk.status", 0))
                         .executes(ctx -> quest(ctx.getSource(), configManager, questManager, messageManager)))
                 .then(literal("daily")
+                        .requires(source -> PermissionUtil.has(source, "onechunk.status", 0))
                         .executes(ctx -> daily(ctx.getSource(), configManager, questManager, messageManager)))
                 .then(literal("expand")
+                        .requires(source -> PermissionUtil.has(source, "onechunk.status", 0))
                         .then(expandDirection("north", storageManager, questManager, messageManager))
                         .then(expandDirection("south", storageManager, questManager, messageManager))
                         .then(expandDirection("east", storageManager, questManager, messageManager))
@@ -48,7 +58,7 @@ public final class CommandManager {
                         .executes(ctx -> reset(ctx.getSource(), configManager, questManager, messageManager)))
                 .then(literal("addchunks")
                         .requires(source -> PermissionUtil.has(source, "onechunk.admin", 2))
-                        .then(argument("amount", IntegerArgumentType.integer(1))
+                        .then(argument("amount", IntegerArgumentType.integer(1, MAX_ADD_CHUNKS))
                                 .executes(ctx -> addChunks(ctx.getSource(), configManager, questManager, messageManager, IntegerArgumentType.getInteger(ctx, "amount")))))
                 .then(literal("completequest")
                         .requires(source -> PermissionUtil.has(source, "onechunk.admin", 2))
@@ -67,18 +77,18 @@ public final class CommandManager {
                         .executes(ctx -> reload(ctx.getSource(), configManager, storageManager, questManager, borderManager, voidChunkManager, messageManager)))));
     }
 
-    private static int openOrStatus(ServerCommandSource source, QuestManager questManager, MessageManager messageManager, int tab) {
+    private static int openOrStatus(ServerCommandSource source, QuestManager questManager, int tab) {
         if (source.getEntity() instanceof ServerPlayerEntity player) {
             questManager.syncPlayer(player);
             OdysseyNetworking.sendOpenJournal(player, tab);
         } else {
-            source.sendFeedback(() -> messageManager.format(questManager.statusText()), false);
+            source.sendFeedback(questManager::statusText, false);
         }
         return 1;
     }
 
     private static int status(ServerCommandSource source, ConfigManager configManager, QuestManager questManager, MessageManager messageManager) {
-        source.sendFeedback(() -> messageManager.format(questManager.statusText()), false);
+        source.sendFeedback(questManager::statusText, false);
         if (source.getEntity() instanceof ServerPlayerEntity player) {
             player.sendMessage(messageManager.quickButtonsRow(), false);
         }
@@ -87,7 +97,7 @@ public final class CommandManager {
     }
 
     private static int quest(ServerCommandSource source, ConfigManager configManager, QuestManager questManager, MessageManager messageManager) {
-        source.sendFeedback(() -> messageManager.format(questManager.compactQuestText()), false);
+        source.sendFeedback(questManager::compactQuestText, false);
         if (source.getEntity() instanceof ServerPlayerEntity player) {
             player.sendMessage(messageManager.quickButtonsRow(), false);
         }
@@ -96,7 +106,7 @@ public final class CommandManager {
     }
 
     private static int daily(ServerCommandSource source, ConfigManager configManager, QuestManager questManager, MessageManager messageManager) {
-        source.sendFeedback(() -> messageManager.format(questManager.dailyText()), false);
+        source.sendFeedback(questManager::dailyText, false);
         if (source.getEntity() instanceof ServerPlayerEntity player) {
             player.sendMessage(messageManager.quickButtonsRow(), false);
         }
@@ -107,32 +117,47 @@ public final class CommandManager {
     private static LiteralArgumentBuilder<ServerCommandSource> expandDirection(String direction, StorageManager storageManager, QuestManager questManager, MessageManager messageManager) {
         return literal(direction)
                 .executes(ctx -> expand(ctx.getSource(), storageManager, questManager, messageManager, direction, 1))
-                .then(argument("amount", IntegerArgumentType.integer(1))
+                .then(argument("amount", IntegerArgumentType.integer(1, MAX_EXPAND_AMOUNT))
                         .executes(ctx -> expand(ctx.getSource(), storageManager, questManager, messageManager, direction, IntegerArgumentType.getInteger(ctx, "amount"))));
     }
 
     private static int expand(ServerCommandSource source, StorageManager storageManager, QuestManager questManager, MessageManager messageManager, String direction, int amount) {
-        int before = storageManager.getProgress().pendingChunks;
-        if (!questManager.expand(direction, amount)) {
-            if (source.getEntity() instanceof ServerPlayerEntity player) {
-                messageManager.noPendingChunks(player);
-            } else {
-                source.sendFeedback(() -> Text.literal("[Onechunk] No expansion chunks are ready."), false);
+        ServerPlayerEntity player = source.getEntity() instanceof ServerPlayerEntity sp ? sp : null;
+        QuestManager.ExpandResult result = questManager.expand(player, direction, amount);
+        if (result.opened() <= 0) {
+            switch (result.status()) {
+                case NO_PENDING -> {
+                    if (player != null) {
+                        messageManager.noPendingChunks(player);
+                    } else {
+                        source.sendFeedback(() -> Text.translatable("cmd.onechunk.no_pending"), false);
+                    }
+                }
+                case NO_TARGET -> source.sendFeedback(() -> Text.translatable("cmd.onechunk.expand_no_target"), false);
+                case COMPLETED -> source.sendFeedback(() -> Text.translatable("item.onechunk.world_core.already_open"), false);
+                case WRONG_DIMENSION -> {
+                    if (player != null) {
+                        messageManager.chunkOpenDimensionBlocked(player);
+                    } else {
+                        source.sendFeedback(() -> Text.translatable("msg.onechunk.expand_wrong_dimension"), false);
+                    }
+                }
+                default -> source.sendFeedback(() -> Text.translatable("cmd.onechunk.disabled"), false);
             }
             return 0;
         }
-        int spent = before - storageManager.getProgress().pendingChunks;
-        if (source.getEntity() instanceof ServerPlayerEntity player) {
-            messageManager.expanded(player, direction, spent, storageManager.getProgress().pendingChunks);
+        if (player != null) {
+            messageManager.expanded(player, direction, result.opened(), storageManager.getProgress().pendingChunks);
         } else {
-            source.sendFeedback(() -> Text.literal("[Onechunk] Expanded " + direction + " by " + spent + " chunk(s)."), true);
+            Text dirText = Text.translatableWithFallback("dir.onechunk." + direction, direction);
+            source.sendFeedback(() -> Text.translatable("cmd.onechunk.expanded", dirText, result.opened(), storageManager.getProgress().pendingChunks), true);
         }
-        return spent;
+        return result.opened();
     }
 
     private static int reset(ServerCommandSource source, ConfigManager configManager, QuestManager questManager, MessageManager messageManager) {
         questManager.reset();
-        source.sendFeedback(() -> Text.literal("[Onechunk] Progress reset. The challenge begins again."), true);
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.reset"), true);
         messageManager.playForSource(source, configManager.getConfig().sounds.adminAction);
         return 1;
     }
@@ -143,7 +168,7 @@ public final class CommandManager {
         } else {
             questManager.addChunks(amount);
         }
-        source.sendFeedback(() -> Text.literal("[Onechunk] Added " + amount + " pending expansion chunk(s)."), true);
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.addchunks", amount), true);
         messageManager.playForSource(source, configManager.getConfig().sounds.adminAction);
         return 1;
     }
@@ -154,47 +179,51 @@ public final class CommandManager {
         } else {
             questManager.completeCurrentQuest();
         }
-        source.sendFeedback(() -> Text.literal("[Onechunk] First unfinished main quest completed."), true);
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.completequest"), true);
         messageManager.playForSource(source, configManager.getConfig().sounds.adminAction);
         return 1;
     }
 
     private static int rerollDaily(ServerCommandSource source, ConfigManager configManager, QuestManager questManager, MessageManager messageManager) {
         questManager.rerollDailyNow();
-        source.sendFeedback(() -> Text.literal("[Onechunk] Daily quests rerolled."), true);
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.rerolldaily"), true);
         messageManager.playForSource(source, configManager.getConfig().sounds.adminAction);
         return 1;
     }
 
     private static int tool(ServerCommandSource source, ConfigManager configManager, MessageManager messageManager) {
         if (!(source.getEntity() instanceof ServerPlayerEntity player)) {
-            source.sendFeedback(() -> Text.literal("[Onechunk] Run this command as a player."), false);
+            source.sendFeedback(() -> Text.translatable("cmd.onechunk.player_only"), false);
             return 0;
         }
-        player.giveItemStack(new ItemStack(ModItems.CHUNK_EXPANDER));
-        source.sendFeedback(() -> Text.literal("[Onechunk Odyssey] Chunk Expander added to your inventory."), false);
+        ItemStack stack = new ItemStack(ModItems.CHUNK_EXPANDER);
+        if (!player.giveItemStack(stack)) {
+            player.dropItem(stack, false);
+        }
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.tool_given"), false);
         messageManager.playForSource(source, configManager.getConfig().sounds.adminAction);
         return 1;
     }
 
     private static int worldCore(ServerCommandSource source, ConfigManager configManager, QuestManager questManager, MessageManager messageManager) {
         if (!(source.getEntity() instanceof ServerPlayerEntity player)) {
-            source.sendFeedback(() -> Text.literal("[Onechunk] Run this command as a player."), false);
+            source.sendFeedback(() -> Text.translatable("cmd.onechunk.player_only"), false);
             return 0;
         }
         questManager.grantWorldCore(player);
-        source.sendFeedback(() -> Text.literal("[Onechunk Odyssey] World Core added to your inventory."), false);
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.worldcore_given"), false);
         messageManager.playForSource(source, configManager.getConfig().sounds.adminAction);
         return 1;
     }
 
     private static int reload(ServerCommandSource source, ConfigManager configManager, StorageManager storageManager, QuestManager questManager, BorderManager borderManager, VoidChunkManager voidChunkManager, MessageManager messageManager) {
         configManager.reload();
-        questManager.initialize(source.getServer());
+        // Do not wipe inventorySnapshots on reload (would let players re-trigger dailies from old chest items)
+        questManager.initialize(source.getServer(), false);
         borderManager.apply(source.getServer(), storageManager.getProgress());
         storageManager.save(source.getServer());
         questManager.syncAll();
-        source.sendFeedback(() -> Text.literal("[Onechunk] Config reloaded and synced."), true);
+        source.sendFeedback(() -> Text.translatable("cmd.onechunk.reload"), true);
         messageManager.playForSource(source, configManager.getConfig().sounds.reload);
         return 1;
     }

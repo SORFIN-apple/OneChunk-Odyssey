@@ -12,6 +12,7 @@ import com.onechunk.quest.QuestManager;
 import com.onechunk.storage.StorageManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,20 +47,34 @@ public class OnechunkMod implements ModInitializer {
 
         ServerLifecycleEvents.SERVER_STARTED.register(this::onServerStarted);
         ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStopping);
+        ServerLifecycleEvents.SERVER_STOPPED.register(this::onServerStopped);
     }
 
     private void onServerStarted(MinecraftServer minecraftServer) {
         server = minecraftServer;
         configManager.load();
         storageManager.load(minecraftServer, configManager.getConfig());
-        questManager.initialize(minecraftServer);
+        questManager.initialize(minecraftServer, true);
         borderManager.apply(minecraftServer, storageManager.getProgress());
-        LOGGER.info("Onechunk Odyssey 2.0.0 (Rebirth) initialized.");
+        String ver = FabricLoader.getInstance().getModContainer(MOD_ID)
+                .map(c -> c.getMetadata().getVersion().getFriendlyString())
+                .orElse("unknown");
+        LOGGER.info("Onechunk Odyssey {} initialized.", ver);
     }
 
     private void onServerStopping(MinecraftServer minecraftServer) {
+        questManager.flushDirty(minecraftServer, true);
         storageManager.save(minecraftServer);
+        questManager.clearServer();
+        EventListeners.resetTickCounter();
+        OdysseyNetworking.clearRateLimits();
         server = null;
+    }
+
+    private void onServerStopped(MinecraftServer minecraftServer) {
+        // Region files are now flushed; safe to delete restored snapshot backups
+        voidChunkManager.flushPendingDeletes();
+        voidChunkManager.clearRuntimeQueues();
     }
 
     public static MinecraftServer getServer() {

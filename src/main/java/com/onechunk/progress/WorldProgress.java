@@ -1,5 +1,7 @@
 package com.onechunk.progress;
 
+import com.onechunk.util.ChunkMath;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -103,6 +105,7 @@ public class WorldProgress {
         if (dailyQuestIds == null) dailyQuestIds = new ArrayList<>();
         if (scoutCache == null) scoutCache = new HashMap<>();
         if (pinnedQuests == null) pinnedQuests = new HashMap<>();
+        openChunks.removeIf(k -> parseChunkKeyOrNull(k) == null);
         if (!openChunks.isEmpty()) {
             updateBoundsFromOpenChunks();
         }
@@ -114,10 +117,22 @@ public class WorldProgress {
         if (chunkBoundsInitialized && !openChunks.isEmpty()) {
             return;
         }
-        centerChunkX = (int) Math.floor(centerX / 16.0D);
-        centerChunkZ = (int) Math.floor(centerZ / 16.0D);
+        centerChunkX = ChunkMath.floorChunk(centerX);
+        centerChunkZ = ChunkMath.floorChunk(centerZ);
         if (openChunks.isEmpty()) {
-            openChunks.add(chunkKey(centerChunkX, centerChunkZ));
+            // Preserve legacy 1.0 rectangular bounds when migrating chunkbound_progress.json
+            boolean hasLegacyBounds = (minChunkX != 0 || maxChunkX != 0 || minChunkZ != 0 || maxChunkZ != 0)
+                    && maxChunkX >= minChunkX && maxChunkZ >= minChunkZ
+                    && (long) (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1) <= 10_000L;
+            if (hasLegacyBounds) {
+                for (int x = minChunkX; x <= maxChunkX; x++) {
+                    for (int z = minChunkZ; z <= maxChunkZ; z++) {
+                        openChunks.add(chunkKey(x, z));
+                    }
+                }
+            } else {
+                openChunks.add(chunkKey(centerChunkX, centerChunkZ));
+            }
         }
         updateBoundsFromOpenChunks();
     }
@@ -155,11 +170,16 @@ public class WorldProgress {
         int minZ = Integer.MAX_VALUE;
         int maxZ = Integer.MIN_VALUE;
         for (String key : openChunks) {
-            int[] c = parseChunkKey(key);
+            int[] c = parseChunkKeyOrNull(key);
+            if (c == null) continue;
             if (c[0] < minX) minX = c[0];
             if (c[0] > maxX) maxX = c[0];
             if (c[1] < minZ) minZ = c[1];
             if (c[1] > maxZ) maxZ = c[1];
+        }
+        if (minX == Integer.MAX_VALUE) {
+            minX = maxX = centerChunkX;
+            minZ = maxZ = centerChunkZ;
         }
         minChunkX = minX;
         maxChunkX = maxX;
@@ -171,26 +191,23 @@ public class WorldProgress {
 
     // 1 Overworld chunk maps to a 2x2 chunk footprint in the Nether anchored to spawn/8
     public int netherBaseChunkX() {
-        return (int) Math.floor((centerX / 8.0D) / 16.0D);
+        return ChunkMath.netherBaseChunk(centerX);
     }
 
     public int netherBaseChunkZ() {
-        return (int) Math.floor((centerZ / 8.0D) / 16.0D);
+        return ChunkMath.netherBaseChunk(centerZ);
     }
 
     public int[] overworldChunkForNetherChunk(int netherChunkX, int netherChunkZ) {
-        int owX = centerChunkX + Math.floorDiv(netherChunkX - netherBaseChunkX(), 2);
-        int owZ = centerChunkZ + Math.floorDiv(netherChunkZ - netherBaseChunkZ(), 2);
-        return new int[]{owX, owZ};
+        return ChunkMath.overworldChunkForNether(netherChunkX, netherChunkZ, centerChunkX, centerChunkZ, netherBaseChunkX(), netherBaseChunkZ());
     }
 
     public List<int[]> netherChunksForOverworldChunk(int owChunkX, int owChunkZ) {
-        int startX = netherBaseChunkX() + (owChunkX - centerChunkX) * 2;
-        int startZ = netherBaseChunkZ() + (owChunkZ - centerChunkZ) * 2;
+        int[] start = ChunkMath.netherStartForOverworld(owChunkX, owChunkZ, centerChunkX, centerChunkZ, netherBaseChunkX(), netherBaseChunkZ());
         List<int[]> list = new ArrayList<>(4);
         for (int dx = 0; dx < 2; dx++) {
             for (int dz = 0; dz < 2; dz++) {
-                list.add(new int[]{startX + dx, startZ + dz});
+                list.add(new int[]{start[0] + dx, start[1] + dz});
             }
         }
         return list;
@@ -202,11 +219,18 @@ public class WorldProgress {
     }
 
     public static String chunkKey(int chunkX, int chunkZ) {
-        return chunkX + "," + chunkZ;
+        return ChunkMath.chunkKey(chunkX, chunkZ);
     }
 
     public static int[] parseChunkKey(String key) {
-        String[] parts = key.split(",", 2);
-        return new int[]{Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
+        int[] parsed = ChunkMath.parseChunkKeyOrNull(key);
+        if (parsed == null) {
+            throw new IllegalArgumentException("Invalid chunk key: " + key);
+        }
+        return parsed;
+    }
+
+    public static int[] parseChunkKeyOrNull(String key) {
+        return ChunkMath.parseChunkKeyOrNull(key);
     }
 }

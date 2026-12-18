@@ -19,6 +19,10 @@ public final class OnechunkClient implements ClientModInitializer {
     private static KeyBinding openJournalKey;
     private static KeyBinding toggleHudKey;
 
+    public static KeyBinding getOpenJournalKey() {
+        return openJournalKey;
+    }
+
     @Override
     public void onInitializeClient() {
         OdysseyNetworking.registerPayloads();
@@ -42,14 +46,20 @@ public final class OnechunkClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(OdysseyNetworking.OpenJournalPayload.ID, (payload, context) ->
                 context.client().execute(() -> context.client().setScreen(new OdysseyJournalScreen(payload.tab()))));
 
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
-                ClientPlayNetworking.send(new OdysseyNetworking.RequestSyncPayload()));
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            if (ClientPlayNetworking.canSend(OdysseyNetworking.RequestSyncPayload.ID)) {
+                ClientPlayNetworking.send(new OdysseyNetworking.RequestSyncPayload());
+            }
+        });
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ClientState.clear());
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (client.player == null) return;
             while (openJournalKey.wasPressed()) {
+                if (!ClientPlayNetworking.canSend(OdysseyNetworking.RequestSyncPayload.ID)) {
+                    continue;
+                }
                 if (client.currentScreen instanceof OdysseyJournalScreen) {
                     client.setScreen(null);
                 } else {

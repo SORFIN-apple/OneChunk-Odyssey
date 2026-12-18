@@ -46,5 +46,6 @@ public class ChunkExpanderItem extends Item {
         tooltip.add(Text.translatable("item.onechunk.chunk_expander.tooltip.1").formatted(Formatting.GRAY));
         tooltip.add(Text.translatable("item.onechunk.chunk_expander.tooltip.2").formatted(Formatting.AQUA));
         tooltip.add(Text.translatable("item.onechunk.chunk_expander.tooltip.3").formatted(Formatting.DARK_GRAY));
+        tooltip.add(Text.translatable("item.onechunk.chunk_expander.tooltip.4").formatted(Formatting.DARK_AQUA));
     }
 }

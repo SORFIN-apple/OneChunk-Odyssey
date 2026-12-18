@@ -26,6 +26,16 @@ public class OnechunkConfig {
     @SerializedName("scout-enabled")
     public boolean scoutEnabled = true;
 
+    @SerializedName("world-core-admin-only")
+    public boolean worldCoreAdminOnly = false;
+
+    @SerializedName("enforce-chunk-boundary")
+    public boolean enforceChunkBoundary = false;
+
+    // Warning: setting this to false lets players build inside closed void chunks, which may be wiped on rejoin/respawn.
+    @SerializedName("block-build-in-closed-chunks")
+    public boolean blockBuildInClosedChunks = true;
+
     public AdvancementConfig advancements = new AdvancementConfig();
     public DailyConfig daily = new DailyConfig();
     public MessageConfig messages = new MessageConfig();
@@ -48,60 +58,62 @@ public class OnechunkConfig {
         public List<Quest> quests = DefaultContent.defaultDailyQuests();
     }
 
+    // Empty string = use localized lang/*.json translation (Text.translatable).
+    // Set any field to a custom "&"-formatted string to override it server-side.
     public static class MessageConfig {
         @SerializedName("quest-completed")
-        public String questCompleted = "&a{player} completed: &f{quest} &7-> &b+{chunks} chunk";
+        public String questCompleted = "";
 
         @SerializedName("chapter-completed")
-        public String chapterCompleted = "&6&lChapter Complete! &f{chapter} &7-> &b+{chunks} bonus chunk(s)";
+        public String chapterCompleted = "";
 
         @SerializedName("all-quests-completed")
-        public String allQuestsCompleted = "&dAll main quests complete! &7Daily quests stay active (&f/onechunk daily&7).";
+        public String allQuestsCompleted = "";
 
         @SerializedName("quest-progress")
-        public String questProgress = "&bOnechunk &7| &f{quest}: &a{progress}&7/&a{amount}";
+        public String questProgress = "";
 
         @SerializedName("welcome-title")
-        public String welcomeTitle = "&b&lOnechunk Odyssey";
+        public String welcomeTitle = "";
 
         @SerializedName("welcome-subtitle")
-        public String welcomeSubtitle = "&fRebirth &7• &bOne chunk, infinite choice.";
+        public String welcomeSubtitle = "";
 
         @SerializedName("welcome-chat")
-        public String welcomeChat = "&b&lOnechunk &8>> &fPress &e[J] &fto open the Odyssey Journal, &e[H] &ffor HUD, or use &f/onechunk quest&7 / &f/onechunk daily&7.";
+        public String welcomeChat = "";
 
         @SerializedName("advancement-reward")
-        public String advancementReward = "&dAdvancement: &f{advancement} &7-> &b+{chunks} chunk";
+        public String advancementReward = "";
 
         @SerializedName("questline-completed")
-        public String questlineCompleted = "&6&lFree the End! &fChallenge complete. &aThe whole world is open.";
+        public String questlineCompleted = "";
 
         @SerializedName("dragon-defeated")
-        public String dragonDefeated = "&d&l{player} slew the Ender Dragon! &fReward: &bWorld Core &7(Sneak + RMB to unbind the world, or keep expanding!).";
+        public String dragonDefeated = "";
 
         @SerializedName("chunks-added")
-        public String chunksAdded = "&b+{chunks} Chunk Expander &7for &f{reason}&7. Use it on a locked chunk or open the Map (&eJ&7).";
+        public String chunksAdded = "";
 
         @SerializedName("expanded")
-        public String expanded = "&aExpanded {direction}: &f{chunks} chunk. &7Ready: &b{pending}";
+        public String expanded = "";
 
         @SerializedName("chunk-opened")
-        public String chunkOpened = "&aChunk opened: &f{x}, {z} &7Ready: &b{pending}";
+        public String chunkOpened = "";
 
         @SerializedName("chunk-open-failed")
-        public String chunkOpenFailed = "&cAim at a locked neighboring chunk (or open Map with J).";
+        public String chunkOpenFailed = "";
 
         @SerializedName("no-pending-chunks")
-        public String noPendingChunks = "&cNo chunks ready yet. &7Press &eJ &7to check your quests.";
+        public String noPendingChunks = "";
 
         @SerializedName("daily-started")
-        public String dailyStarted = "&eDaily goals refreshed! &7Press &eJ &7or run &f/onechunk daily&7.";
+        public String dailyStarted = "";
 
         @SerializedName("daily-completed")
-        public String dailyCompleted = "&e{player} finished daily: &f{quest} &7-> &b+{chunks} chunk";
+        public String dailyCompleted = "";
 
         @SerializedName("daily-sweep")
-        public String dailySweep = "&6&lDaily Sweep! &fStreak: &e{streak}d &7-> &b+{chunks} bonus chunk(s)";
+        public String dailySweep = "";
     }
 
     public static class SoundConfig {

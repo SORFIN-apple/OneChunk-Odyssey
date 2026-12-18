@@ -2,6 +2,7 @@ package com.onechunk.client.ui;
 
 import com.onechunk.client.ClientState;
 import com.onechunk.item.ModItems;
+import com.onechunk.util.ChunkMath;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -10,14 +11,11 @@ import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.client.render.VertexConsumerProvider;
 import net.minecraft.client.render.WorldRenderer;
 import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.util.math.ChunkSectionPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
 public final class SmartChunkPreview {
-    private static final double PREVIEW_DISTANCE = 96.0D;
-    private static final double PREVIEW_STEP = 0.5D;
-    private static final double PREVIEW_HEIGHT = 0.25D;
+    private static final double PREVIEW_HEIGHT = 1.6D;
 
     private SmartChunkPreview() {
     }
@@ -25,7 +23,10 @@ public final class SmartChunkPreview {
     public static void render(WorldRenderContext context) {
         MinecraftClient client = MinecraftClient.getInstance();
         ClientPlayerEntity player = client.player;
-        if (player == null || client.world == null || !isHoldingExpander(player)) {
+        if (player == null || client.world == null || !ClientState.hasSnapshot() || !ClientState.get().enabled || ClientState.get().challengeCompleted) {
+            return;
+        }
+        if (!isHoldingExpander(player)) {
             return;
         }
         MatrixStack matrices = context.matrixStack();
@@ -63,12 +64,12 @@ public final class SmartChunkPreview {
         float b;
         if (target.canOpen()) {
             if (target.inNether()) {
-                r = 0.96F; g = 0.62F; b = 0.04F; // Amber 2x2 Nether
+                r = 0.96F; g = 0.62F; b = 0.04F;
             } else {
-                r = 0.13F; g = 0.77F; b = 0.37F; // Emerald openable
+                r = 0.13F; g = 0.77F; b = 0.37F;
             }
         } else {
-            r = 0.94F; g = 0.27F; b = 0.27F; // Red invalid / no charges
+            r = 0.94F; g = 0.27F; b = 0.27F;
         }
 
         VertexConsumer lines = consumers.getBuffer(RenderLayer.getLines());
@@ -81,7 +82,7 @@ public final class SmartChunkPreview {
                 maxX - cam.x,
                 maxY - cam.y,
                 maxZ - cam.z,
-                r, g, b, 0.95F
+                r, g, b, 0.92F
         );
     }
 
@@ -92,33 +93,23 @@ public final class SmartChunkPreview {
 
     public static Target resolveTarget(ClientPlayerEntity player, float tickDelta) {
         if (player.getWorld() == null) return null;
+        var dim = player.getWorld().getRegistryKey();
+        if (dim != World.OVERWORLD && dim != World.NETHER) return null;
+
+        boolean inNether = dim == World.NETHER;
         Vec3d start = player.getCameraPosVec(tickDelta);
         Vec3d look = player.getRotationVec(tickDelta);
-        double horiz = Math.sqrt(look.x * look.x + look.z * look.z);
-        if (horiz < 0.05D) return null;
+        var snap = ClientState.get();
 
-        boolean inNether = player.getWorld().getRegistryKey() == World.NETHER;
-        double dx = look.x / horiz;
-        double dz = look.z / horiz;
-        int curX = ChunkSectionPos.getSectionCoord(start.x);
-        int curZ = ChunkSectionPos.getSectionCoord(start.z);
-        int[] startOw = inNether ? ClientState.overworldChunkForNether(curX, curZ) : new int[]{curX, curZ};
-        Target firstDifferent = null;
-
-        for (double dist = 0.0D; dist <= PREVIEW_DISTANCE; dist += PREVIEW_STEP) {
-            int cx = ChunkSectionPos.getSectionCoord(start.x + dx * dist);
-            int cz = ChunkSectionPos.getSectionCoord(start.z + dz * dist);
-            int[] ow = inNether ? ClientState.overworldChunkForNether(cx, cz) : new int[]{cx, cz};
-            if (ow[0] == startOw[0] && ow[1] == startOw[1]) continue;
-
-            if (!ClientState.isOpen(ow[0], ow[1])) {
-                boolean canOpen = ClientState.get().pendingChunks > 0 && ClientState.isAdjacentToOpen(ow[0], ow[1]);
-                Target t = new Target(ow[0], ow[1], inNether, canOpen);
-                if (canOpen) return t;
-                if (firstDifferent == null) firstDifferent = t;
-            }
-        }
-        return firstDifferent;
+        int[] hit = ChunkMath.raycastTarget(
+                start.x, start.z, look.x, look.z, inNether,
+                snap.centerChunkX, snap.centerChunkZ,
+                snap.netherBaseChunkX, snap.netherBaseChunkZ,
+                ClientState::isOpen, false
+        );
+        if (hit == null) return null;
+        boolean canOpen = snap.pendingChunks > 0 && ClientState.isAdjacentToOpen(hit[0], hit[1]);
+        return new Target(hit[0], hit[1], inNether, canOpen);
     }
 
     public record Target(int owChunkX, int owChunkZ, boolean inNether, boolean canOpen) {

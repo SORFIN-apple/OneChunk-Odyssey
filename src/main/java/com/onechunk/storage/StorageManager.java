@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.onechunk.OnechunkMod;
 import com.onechunk.config.OnechunkConfig;
 import com.onechunk.progress.WorldProgress;
+import com.onechunk.util.AtomicFileUtil;
 import net.minecraft.block.BlockState;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -16,7 +17,6 @@ import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
 
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -24,33 +24,73 @@ public class StorageManager {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "onechunk_progress.json";
     private static final String LEGACY_FILE_NAME = "chunkbound_progress.json";
-    private static final int RECOVERY_SEARCH_RADIUS_CHUNKS = 3;
+    private static final int RECOVERY_SEARCH_RADIUS_CHUNKS = 8;
 
     private WorldProgress progress = new WorldProgress();
+    private boolean loadFailed;
 
     public void load(MinecraftServer server, OnechunkConfig config) {
         progress = new WorldProgress();
+        loadFailed = false;
         Path path = progressPath(server);
-        Path source = Files.exists(path) ? path : legacyProgressPath(server);
-        if (Files.exists(source)) {
-            try (Reader reader = Files.newBufferedReader(source)) {
-                WorldProgress loaded = GSON.fromJson(reader, WorldProgress.class);
-                progress = loaded == null ? new WorldProgress() : loaded;
-                if (source != path) {
-                    OnechunkMod.LOGGER.info("Migrated legacy {} to {}.", LEGACY_FILE_NAME, FILE_NAME);
-                }
-            } catch (Exception exception) {
-                OnechunkMod.LOGGER.error("Failed to load Onechunk world progress. Starting fresh.", exception);
-                progress = new WorldProgress();
+        Path backup = AtomicFileUtil.backupPath(path);
+        Path legacy = legacyProgressPath(server);
+        boolean migrated = false;
+
+        if (Files.exists(path)) {
+            WorldProgress loaded = tryRead(path);
+            if (loaded != null) {
+                progress = loaded;
+            } else if (Files.exists(backup) && (loaded = tryRead(backup)) != null) {
+                OnechunkMod.LOGGER.warn("Recovered {} from backup {}.", FILE_NAME, backup.getFileName());
+                progress = loaded;
+            } else {
+                // Fail-safe: never silently wipe an existing corrupted world save
+                loadFailed = true;
+                OnechunkMod.LOGGER.error("CRITICAL: Failed to load {} and backup. Auto-init/save paused to protect existing chunks.", FILE_NAME);
+                return;
+            }
+        } else if (Files.exists(legacy)) {
+            WorldProgress loaded = tryRead(legacy);
+            if (loaded != null) {
+                progress = loaded;
+                migrated = true;
+                OnechunkMod.LOGGER.info("Migrated legacy {} to {}.", LEGACY_FILE_NAME, FILE_NAME);
+            } else {
+                loadFailed = true;
+                OnechunkMod.LOGGER.error("CRITICAL: Failed to load legacy {}. Auto-init/save paused.", LEGACY_FILE_NAME);
+                return;
             }
         }
+
         progress.normalize();
         if (progress.initialized) {
             progress.initializeChunkBoundsFromCenter();
         }
+        if (migrated) {
+            save(server);
+        }
+    }
+
+    public boolean isLoadFailed() {
+        return loadFailed;
+    }
+
+    public void clearLoadFailed() {
+        loadFailed = false;
+    }
+
+    private WorldProgress tryRead(Path file) {
+        try (Reader reader = Files.newBufferedReader(file)) {
+            return GSON.fromJson(reader, WorldProgress.class);
+        } catch (Exception exception) {
+            OnechunkMod.LOGGER.error("Failed to read progress file {}.", file, exception);
+            return null;
+        }
     }
 
     public void initializeFromSpawn(MinecraftServer server, OnechunkConfig config) {
+        loadFailed = false;
         ServerWorld overworld = server.getWorld(World.OVERWORLD);
         BlockPos spawn = overworld == null ? BlockPos.ORIGIN : overworld.getSpawnPos();
         int spawnChunkX = ChunkSectionPos.getSectionCoord(spawn.getX());
@@ -66,37 +106,19 @@ public class StorageManager {
         progress.reset(config.startingRadiusChunks, spawnChunkX * 16 + 8, spawnChunkZ * 16 + 8);
     }
 
-    public boolean initializeFromPlayerIfNeeded(MinecraftServer server, OnechunkConfig config, ServerPlayerEntity player) {
-        if (player == null || player.getWorld().getRegistryKey() != World.OVERWORLD || progress.initialized) {
+    public boolean ensureAnchoredToPlayer(MinecraftServer server, OnechunkConfig config, ServerPlayerEntity player) {
+        if (loadFailed || player == null || player.getWorld().getRegistryKey() != World.OVERWORLD) {
+            return false;
+        }
+        boolean fresh = isFreshStart(config);
+        if (progress.initialized && !fresh) {
             return false;
         }
 
         ServerWorld world = player.getServerWorld();
         int playerChunkX = ChunkSectionPos.getSectionCoord(player.getX());
         int playerChunkZ = ChunkSectionPos.getSectionCoord(player.getZ());
-        BlockPos safe = findSafeSpawnPosition(world, playerChunkX, playerChunkZ, RECOVERY_SEARCH_RADIUS_CHUNKS);
-        if (safe != null) {
-            playerChunkX = ChunkSectionPos.getSectionCoord(safe.getX());
-            playerChunkZ = ChunkSectionPos.getSectionCoord(safe.getZ());
-        } else {
-            int y = Math.max(world.getBottomY() + 2, world.getTopY(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, playerChunkX * 16 + 8, playerChunkZ * 16 + 8) + 1);
-            safe = new BlockPos(playerChunkX * 16 + 8, y, playerChunkZ * 16 + 8);
-        }
-        progress.reset(config.startingRadiusChunks, playerChunkX * 16 + 8, playerChunkZ * 16 + 8);
-        world.setSpawnPos(safe, 0.0F);
-        save(server);
-        return true;
-    }
-
-    public boolean alignFreshStartToPlayer(MinecraftServer server, OnechunkConfig config, ServerPlayerEntity player) {
-        if (player == null || player.getWorld().getRegistryKey() != World.OVERWORLD || !isFreshStart()) {
-            return false;
-        }
-
-        ServerWorld world = player.getServerWorld();
-        int playerChunkX = ChunkSectionPos.getSectionCoord(player.getX());
-        int playerChunkZ = ChunkSectionPos.getSectionCoord(player.getZ());
-        if (progress.isChunkOpen(playerChunkX, playerChunkZ) && hasSurface(world, playerChunkX, playerChunkZ)) {
+        if (progress.initialized && progress.isChunkOpen(playerChunkX, playerChunkZ) && hasSurface(world, playerChunkX, playerChunkZ)) {
             return false;
         }
 
@@ -105,8 +127,10 @@ public class StorageManager {
             playerChunkX = ChunkSectionPos.getSectionCoord(safe.getX());
             playerChunkZ = ChunkSectionPos.getSectionCoord(safe.getZ());
         } else {
-            int y = Math.max(world.getBottomY() + 2, world.getTopY(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, playerChunkX * 16 + 8, playerChunkZ * 16 + 8) + 1);
-            safe = new BlockPos(playerChunkX * 16 + 8, y, playerChunkZ * 16 + 8);
+            int x = playerChunkX * 16 + 8;
+            int z = playerChunkZ * 16 + 8;
+            int y = Math.max(world.getBottomY() + 2, world.getTopY(Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, x, z) + 1);
+            safe = new BlockPos(x, y, z);
         }
         progress.reset(config.startingRadiusChunks, playerChunkX * 16 + 8, playerChunkZ * 16 + 8);
         world.setSpawnPos(safe, 0.0F);
@@ -115,15 +139,12 @@ public class StorageManager {
     }
 
     public void save(MinecraftServer server) {
-        if (server == null) {
+        if (server == null || loadFailed) {
             return;
         }
         try {
             Path path = progressPath(server);
-            Files.createDirectories(path.getParent());
-            try (Writer writer = Files.newBufferedWriter(path)) {
-                GSON.toJson(progress, writer);
-            }
+            AtomicFileUtil.writeStringAtomic(path, GSON.toJson(progress), true);
         } catch (Exception exception) {
             OnechunkMod.LOGGER.error("Failed to save Onechunk world progress.", exception);
         }
@@ -141,13 +162,15 @@ public class StorageManager {
         return server.getSavePath(WorldSavePath.ROOT).resolve(LEGACY_FILE_NAME);
     }
 
-    private boolean isFreshStart() {
+    private boolean isFreshStart(OnechunkConfig config) {
+        int side = Math.max(0, config.startingRadiusChunks) * 2 + 1;
+        int expectedChunks = side * side;
         return progress.initialized
                 && !progress.welcomeShown
                 && progress.pendingChunks == 0
                 && progress.completedQuests.isEmpty()
                 && progress.questProgress.isEmpty()
-                && progress.openChunkCount() == 1;
+                && progress.openChunkCount() == expectedChunks;
     }
 
     private boolean hasSurface(ServerWorld world, int chunkX, int chunkZ) {

@@ -2,6 +2,7 @@ package com.onechunk.client;
 
 import com.onechunk.item.ModItems;
 import com.onechunk.network.OdysseySnapshot;
+import com.onechunk.util.ChunkMath;
 import net.minecraft.client.resource.language.I18n;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -21,9 +23,11 @@ public final class ClientState {
     private static boolean hasSnapshot;
     private static boolean hudVisible = true;
 
-    private static final Set<Long> openChunkKeys = new HashSet<>();
-    private static final Map<Long, OdysseySnapshot.ChunkEntry> frontierMap = new HashMap<>();
     private static final Map<Long, OdysseySnapshot.ChunkEntry> openMap = new HashMap<>();
+    private static final Map<Long, OdysseySnapshot.ChunkEntry> frontierMap = new HashMap<>();
+    private static final List<OdysseySnapshot.ChunkEntry> openList = new ArrayList<>();
+    private static final List<OdysseySnapshot.ChunkEntry> frontierList = new ArrayList<>();
+    private static final Set<Long> newlyOpenedChunks = new HashSet<>();
     private static final Map<String, ItemStack> iconCache = new HashMap<>();
 
     private ClientState() {
@@ -31,37 +35,88 @@ public final class ClientState {
 
     public static void applySnapshot(OdysseySnapshot incoming) {
         if (incoming == null) return;
+        incoming.normalize();
+
+        Set<Long> prevOpen = hasSnapshot ? new HashSet<>(openMap.keySet()) : null;
         snapshot = incoming;
         lastSyncMs = System.currentTimeMillis();
         hasSnapshot = true;
 
-        openChunkKeys.clear();
         openMap.clear();
         frontierMap.clear();
-        if (incoming.openChunks != null) {
-            for (OdysseySnapshot.ChunkEntry e : incoming.openChunks) {
-                long k = pack(e.x, e.z);
-                openChunkKeys.add(k);
+        openList.clear();
+        frontierList.clear();
+
+        List<String> palette = incoming.biomePalette;
+        for (int[] row : incoming.chunks) {
+            if (row == null || row.length < 5) continue;
+            OdysseySnapshot.ChunkEntry e = new OdysseySnapshot.ChunkEntry();
+            e.x = row[0];
+            e.z = row[1];
+            int biomeIdx = row[2];
+            e.biomeId = (biomeIdx >= 0 && biomeIdx < palette.size()) ? palette.get(biomeIdx) : "";
+            e.surfaceY = row[3];
+            int flags = row[4];
+            e.open = (flags & OdysseySnapshot.FLAG_OPEN) != 0;
+            e.hasSurfaceWater = (flags & OdysseySnapshot.FLAG_SURFACE_WATER) != 0;
+            e.hasDeepWater = (flags & OdysseySnapshot.FLAG_DEEP_WATER) != 0;
+            e.hasSurfaceLava = (flags & OdysseySnapshot.FLAG_SURFACE_LAVA) != 0;
+            e.hasDeepLava = (flags & OdysseySnapshot.FLAG_DEEP_LAVA) != 0;
+            e.hasBlockEntity = (flags & OdysseySnapshot.FLAG_CONTAINER) != 0;
+            e.hasLootContainer = (flags & OdysseySnapshot.FLAG_LOOT_CONTAINER) != 0;
+            e.legacyScout = (flags & OdysseySnapshot.FLAG_LEGACY_SCOUT) != 0;
+            e.unscouted = (flags & OdysseySnapshot.FLAG_UNSCOUTED) != 0;
+            e.lavaY = row.length >= 6 ? row[5] : Integer.MIN_VALUE;
+            if (row.length >= 7) {
+                int packed = row[6];
+                e.waterPos = (packed >>> 16) & 0xFF;
+                e.lavaPos = (packed >>> 8) & 0xFF;
+                e.lootPos = packed & 0xFF;
+            }
+
+            long k = ChunkMath.pack(e.x, e.z);
+            if (e.open) {
                 openMap.put(k, e);
+                openList.add(e);
+                if (prevOpen != null && !prevOpen.contains(k)) {
+                    newlyOpenedChunks.add(k);
+                }
+            } else {
+                frontierMap.put(k, e);
+                frontierList.add(e);
             }
         }
-        if (incoming.frontierChunks != null) {
-            for (OdysseySnapshot.ChunkEntry e : incoming.frontierChunks) {
-                frontierMap.put(pack(e.x, e.z), e);
-            }
-        }
+    }
+
+    public static List<Long> consumeNewlyOpenedChunks() {
+        if (newlyOpenedChunks.isEmpty()) return List.of();
+        List<Long> out = new ArrayList<>(newlyOpenedChunks);
+        newlyOpenedChunks.clear();
+        return out;
     }
 
     public static void clear() {
         snapshot = new OdysseySnapshot();
         hasSnapshot = false;
-        openChunkKeys.clear();
+        lastSyncMs = 0L;
         openMap.clear();
         frontierMap.clear();
+        openList.clear();
+        frontierList.clear();
+        newlyOpenedChunks.clear();
+        iconCache.clear();
     }
 
     public static OdysseySnapshot get() {
         return snapshot;
+    }
+
+    public static List<OdysseySnapshot.ChunkEntry> openChunks() {
+        return openList;
+    }
+
+    public static List<OdysseySnapshot.ChunkEntry> frontierChunks() {
+        return frontierList;
     }
 
     public static boolean hasSnapshot() {
@@ -77,29 +132,27 @@ public final class ClientState {
     }
 
     public static boolean isOpen(int x, int z) {
-        return openChunkKeys.contains(pack(x, z));
+        return openMap.containsKey(ChunkMath.pack(x, z));
     }
 
     public static boolean isAdjacentToOpen(int x, int z) {
-        return isOpen(x + 1, z) || isOpen(x - 1, z) || isOpen(x, z + 1) || isOpen(x, z - 1);
+        return ChunkMath.isAdjacentToOpen(x, z, ClientState::isOpen);
     }
 
     public static OdysseySnapshot.ChunkEntry chunkInfo(int x, int z) {
-        long k = pack(x, z);
+        long k = ChunkMath.pack(x, z);
         OdysseySnapshot.ChunkEntry open = openMap.get(k);
         return open != null ? open : frontierMap.get(k);
     }
 
     public static int[] overworldChunkForNether(int netherX, int netherZ) {
-        int owX = snapshot.centerChunkX + Math.floorDiv(netherX - snapshot.netherBaseChunkX, 2);
-        int owZ = snapshot.centerChunkZ + Math.floorDiv(netherZ - snapshot.netherBaseChunkZ, 2);
-        return new int[]{owX, owZ};
+        return ChunkMath.overworldChunkForNether(netherX, netherZ,
+                snapshot.centerChunkX, snapshot.centerChunkZ, snapshot.netherBaseChunkX, snapshot.netherBaseChunkZ);
     }
 
     public static int[] netherStartForOverworld(int owX, int owZ) {
-        int nx = snapshot.netherBaseChunkX + (owX - snapshot.centerChunkX) * 2;
-        int nz = snapshot.netherBaseChunkZ + (owZ - snapshot.centerChunkZ) * 2;
-        return new int[]{nx, nz};
+        return ChunkMath.netherStartForOverworld(owX, owZ,
+                snapshot.centerChunkX, snapshot.centerChunkZ, snapshot.netherBaseChunkX, snapshot.netherBaseChunkZ);
     }
 
     public static boolean isPinned(String questId) {
@@ -196,11 +249,12 @@ public final class ClientState {
     }
 
     public static int biomeColor(String biomeId) {
-        if (biomeId == null) return 0xFF475569;
-        String id = biomeId.toLowerCase();
+        if (biomeId == null || biomeId.isBlank()) return 0xFF475569;
+        String id = biomeId.toLowerCase(Locale.ROOT);
         if (id.contains("ocean") || id.contains("river")) return 0xFF2563EB;
         if (id.contains("desert") || id.contains("beach")) return 0xFFD4A359;
         if (id.contains("badlands")) return 0xFFC25E32;
+        if (id.contains("stony") || id.contains("mountain") || id.contains("windswept")) return 0xFF64748B;
         if (id.contains("snow") || id.contains("ice") || id.contains("frozen") || id.contains("peaks")) return 0xFFCBD5E1;
         if (id.contains("jungle")) return 0xFF15803D;
         if (id.contains("cherry")) return 0xFFEC4899;
@@ -209,13 +263,27 @@ public final class ClientState {
         if (id.contains("swamp") || id.contains("mangrove")) return 0xFF4D7C0F;
         if (id.contains("savanna")) return 0xFF9C9A3E;
         if (id.contains("mushroom")) return 0xFF9333EA;
-        if (id.contains("mountain") || id.contains("stony") || id.contains("windswept")) return 0xFF64748B;
         if (id.contains("nether") || id.contains("crimson")) return 0xFFDC2626;
         if (id.contains("warped")) return 0xFF0D9488;
         if (id.contains("soul")) return 0xFF57534E;
         if (id.contains("basalt")) return 0xFF3F3F46;
         if (id.contains("end")) return 0xFFA855F7;
-        return 0xFF4D9C59; // plains/meadow default
+        return 0xFF4D9C59;
+    }
+
+    /**
+     * Applies subtle terrain elevation shading around sea level (Y=63) so the map shows real relief.
+     */
+    public static int shadeByHeight(int argb, int surfaceY) {
+        int a = (argb >>> 24) & 0xFF;
+        int r = (argb >>> 16) & 0xFF;
+        int g = (argb >>> 8) & 0xFF;
+        int b = argb & 0xFF;
+        int delta = Math.max(-28, Math.min(34, (surfaceY - 63) / 2 * 3));
+        r = Math.max(0, Math.min(255, r + delta));
+        g = Math.max(0, Math.min(255, g + delta));
+        b = Math.max(0, Math.min(255, b + delta));
+        return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
     public static ItemStack resolveIcon(String itemId) {
@@ -228,9 +296,5 @@ public final class ClientState {
             }
             return new ItemStack(ModItems.CHUNK_EXPANDER);
         });
-    }
-
-    private static long pack(int x, int z) {
-        return (((long) x) << 32) ^ (z & 0xFFFFFFFFL);
     }
 }

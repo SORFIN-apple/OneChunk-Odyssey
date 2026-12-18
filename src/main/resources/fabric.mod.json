@@ -14,6 +14,7 @@
     "issues": "https://github.com/SORFIN-apple/OneChunk-Odyssey/issues"
   },
   "license": "Apache-2.0",
+  "icon": "assets/onechunk/icon.png",
   "environment": "*",
   "entrypoints": {
     "main": [
@@ -25,8 +26,8 @@
   },
   "depends": {
     "fabricloader": ">=0.16.0",
-    "minecraft": "~1.21.1",
+    "minecraft": "1.21.1",
     "java": ">=21",
-    "fabric-api": "*"
+    "fabric-api": ">=0.102.0+1.21.1"
   }
 }

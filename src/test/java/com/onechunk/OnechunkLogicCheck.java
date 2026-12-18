@@ -1,24 +1,47 @@
 package com.onechunk;
 
 import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+import com.onechunk.config.ConfigManager;
+import com.onechunk.config.OnechunkConfig;
+import com.onechunk.network.OdysseyNetworking;
+import com.onechunk.network.OdysseySnapshot;
+import com.onechunk.progress.ChunkScout;
 import com.onechunk.progress.WorldProgress;
 import com.onechunk.quest.Chapter;
 import com.onechunk.quest.DefaultContent;
 import com.onechunk.quest.Quest;
+import com.onechunk.quest.QuestManager;
+import com.onechunk.util.ChunkMath;
 
+import java.io.Reader;
+import java.lang.reflect.Type;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class OnechunkLogicCheck {
+    private static final Pattern FORMAT_SPEC = Pattern.compile("%[sd]");
+
     private OnechunkLogicCheck() {
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         checkChunkBoundsAndAdjacency();
         checkNetherRoundTrip();
+        checkEdgeCandidateNonConvex();
         checkDefaultContentIntegrity();
         checkLegacyMigrationNormalization();
+        checkConfigNormalizeSafety();
+        checkCompactSnapshotSizeAt1000Chunks();
+        checkLangParityAndTagNormalization();
         System.out.println("OnechunkLogicCheck: ALL CHECKS PASSED");
     }
 
@@ -43,7 +66,7 @@ public final class OnechunkLogicCheck {
 
     private static void checkNetherRoundTrip() {
         WorldProgress p = new WorldProgress();
-        p.reset(0, -136.0, 24.0); // negative and positive spawn coords
+        p.reset(0, -136.0, 24.0);
         int[] offsets = {-3, -1, 0, 1, 4};
         for (int dx : offsets) {
             for (int dz : offsets) {
@@ -62,6 +85,22 @@ public final class OnechunkLogicCheck {
         assertTrue(!p.isNetherChunkOpen(p.netherBaseChunkX() + 2, p.netherBaseChunkZ()), "neighbor nether chunk closed");
     }
 
+    private static void checkEdgeCandidateNonConvex() {
+        // L-shaped island stretched west and south from (0,0); expanding east must NEVER pick (-1, 1)
+        Set<String> open = new HashSet<>(Set.of("-3,0", "-2,0", "-1,0", "0,0", "0,1", "0,2", "1,0"));
+        int[] east = ChunkMath.edgeCandidate(open, 0, 0, 1, 0);
+        assertTrue(east != null && east[0] == 2 && east[1] == 0, "east expands to (2,0), got " + Arrays.toString(east));
+
+        int[] west = ChunkMath.edgeCandidate(open, 0, 0, -1, 0);
+        assertTrue(west != null && west[0] == -4 && west[1] == 0, "west expands to (-4,0), got " + Arrays.toString(west));
+
+        int[] south = ChunkMath.edgeCandidate(open, 0, 0, 0, 1);
+        assertTrue(south != null && south[0] == 0 && south[1] == 3, "south expands to (0,3), got " + Arrays.toString(south));
+
+        int[] north = ChunkMath.edgeCandidate(open, 0, 0, 0, -1);
+        assertTrue(north != null && north[0] == 0 && north[1] == -1, "north expands to (0,-1), got " + Arrays.toString(north));
+    }
+
     private static void checkDefaultContentIntegrity() {
         List<Chapter> chapters = DefaultContent.defaultChapters();
         Set<String> chapterIds = new HashSet<>();
@@ -75,31 +114,152 @@ public final class OnechunkLogicCheck {
             assertTrue(questIds.add(q.id), "unique main quest id: " + q.id);
             assertTrue(chapterIds.contains(q.chapterId), "valid chapter for quest: " + q.id);
             assertTrue(q.amount > 0, "positive amount for quest: " + q.id);
+            assertNoHashTag(q);
         }
 
         List<Quest> daily = DefaultContent.defaultDailyQuests();
         for (Quest q : daily) {
             assertTrue(questIds.add(q.id), "unique daily quest id: " + q.id);
             assertTrue(q.amount > 0, "positive amount for daily quest: " + q.id);
+            assertNoHashTag(q);
         }
     }
 
+    private static void assertNoHashTag(Quest q) {
+        if (q.itemTag != null) assertTrue(!q.itemTag.startsWith("#"), "no leading # in itemTag: " + q.id);
+        if (q.blockTag != null) assertTrue(!q.blockTag.startsWith("#"), "no leading # in blockTag: " + q.id);
+        if (q.biomeTag != null) assertTrue(!q.biomeTag.startsWith("#"), "no leading # in biomeTag: " + q.id);
+    }
+
     private static void checkLegacyMigrationNormalization() {
-        String legacyJson = "{\"initialized\":true,\"centerX\":8.0,\"centerZ\":8.0,\"unlockedChunks\":1,\"pendingChunks\":-5,\"currentQuestIndex\":2}";
+        String legacyJson = "{\"initialized\":true,\"centerX\":8.0,\"centerZ\":8.0,\"minChunkX\":-1,\"maxChunkX\":1,\"minChunkZ\":0,\"maxChunkZ\":1,\"pendingChunks\":-5,\"openChunks\":[\"bad_key\",\"0,0\"]}";
         WorldProgress p = new Gson().fromJson(legacyJson, WorldProgress.class);
         p.normalize();
-        p.initializeChunkBoundsFromCenter();
+        assertEq(p.openChunkCount(), 1, "bad_key stripped on normalize");
         assertEq(p.pendingChunks, 0, "negative pendingChunks clamped");
         assertTrue(p.completedChapters != null, "completedChapters initialized");
         assertTrue(p.scoutCache != null, "scoutCache initialized");
         assertTrue(p.pinnedQuests != null, "pinnedQuests initialized");
-        assertTrue(!p.dragonDefeated && !p.challengeCompleted, "dragonDefeated & challengeCompleted default false");
-        assertTrue(p.isChunkOpen(0, 0), "fallback spawn chunk open");
+        assertTrue(!p.dragonDefeated && !p.challengeCompleted, "flags default false");
+
+        // Legacy 1.0 save with empty openChunks and valid rectangular bounds must preserve all chunks
+        String rectLegacy = "{\"initialized\":true,\"centerX\":8.0,\"centerZ\":8.0,\"minChunkX\":-1,\"maxChunkX\":1,\"minChunkZ\":0,\"maxChunkZ\":1}";
+        WorldProgress p2 = new Gson().fromJson(rectLegacy, WorldProgress.class);
+        p2.normalize();
+        p2.initializeChunkBoundsFromCenter();
+        assertEq(p2.openChunkCount(), 6, "legacy 3x2 rectangle preserved");
+        assertTrue(p2.isChunkOpen(-1, 0) && p2.isChunkOpen(1, 1), "legacy corners preserved");
+
+        // ChunkScout surface/deep helper semantics
+        ChunkScout s = ChunkScout.legacyFromFlags("minecraft:plains", 64, false, true, false);
+        assertTrue(!s.hasSurfaceLava && s.hasDeepLava && s.isLegacyOrPlaceholder(), "legacy lava flagged honestly");
+    }
+
+    private static void checkConfigNormalizeSafety() {
+        OnechunkConfig cfg = new OnechunkConfig();
+        cfg.voidChunkMode = false;
+        cfg.chapters = new ArrayList<>(cfg.chapters);
+        cfg.chapters.add(null);
+        cfg.quests = new ArrayList<>(cfg.quests);
+        cfg.quests.remove(0); // simulate admin deleting a default quest
+        cfg.quests.add(null);
+        cfg.daily.quests = new ArrayList<>(cfg.daily.quests);
+        Quest bad = new Quest();
+        bad.id = "custom_zero";
+        bad.amount = 0;
+        cfg.daily.quests.add(bad);
+        cfg.daily.quests.add(null);
+
+        int expectedQuests = cfg.quests.size() - 1;
+        boolean changed = ConfigManager.normalize(cfg);
+        assertTrue(changed, "normalize detects mutations");
+        assertTrue(!cfg.voidChunkMode, "voidChunkMode=false must be respected");
+        assertEq(cfg.quests.size(), expectedQuests, "admin-deleted default quest must NOT be resurrected");
+        assertEq(bad.amount, 1, "daily quest amount clamped to 1");
+        assertTrue(!ConfigManager.normalize(cfg), "second normalize is a clean no-op");
+    }
+
+    private static void checkCompactSnapshotSizeAt1000Chunks() {
+        OdysseySnapshot snap = new OdysseySnapshot();
+        snap.biomePalette = List.of("minecraft:plains", "minecraft:forest", "minecraft:desert", "minecraft:ocean");
+        snap.chapters = new ArrayList<>();
+        for (Chapter ch : DefaultContent.defaultChapters()) {
+            OdysseySnapshot.ChapterEntry ce = new OdysseySnapshot.ChapterEntry();
+            ce.id = ch.id;
+            ce.title = ch.title;
+            ce.titleKey = ch.titleKey;
+            ce.iconItem = ch.iconItem;
+            snap.chapters.add(ce);
+        }
+        for (Quest q : DefaultContent.defaultQuests()) {
+            OdysseySnapshot.QuestEntry qe = new OdysseySnapshot.QuestEntry();
+            qe.id = q.id;
+            qe.chapterId = q.chapterId;
+            qe.title = q.title;
+            qe.titleKey = q.resolvedTitleKey();
+            qe.iconItem = q.resolvedIconItem();
+            qe.amount = q.amount;
+            snap.mainQuests.add(qe);
+        }
+        // 1000 open corridor chunks + 2002 frontier neighbors = 3002 entries (with packed exact scout pos)
+        for (int i = 0; i < 1000; i++) {
+            snap.chunks.add(new int[]{i, 0, i % 4, 64, OdysseySnapshot.FLAG_OPEN, Integer.MIN_VALUE, 0x888888});
+            snap.chunks.add(new int[]{i, 1, i % 4, 64, OdysseySnapshot.FLAG_SURFACE_LAVA, 62, 0x885588});
+            snap.chunks.add(new int[]{i, -1, i % 4, 64, OdysseySnapshot.FLAG_DEEP_LAVA, -54, 0x884488});
+        }
+        String json = new Gson().toJson(snap);
+        assertTrue(json.length() < OdysseyNetworking.MAX_JSON_LENGTH,
+                "3000 compact chunks must fit MAX_JSON_LENGTH, got " + json.length());
+    }
+
+    private static void checkLangParityAndTagNormalization() throws Exception {
+        assertEqStr(QuestManager.normalizeResourceId("#minecraft:is_nether"), "minecraft:is_nether", "strip # prefix");
+        assertEqStr(QuestManager.normalizeResourceId("minecraft:logs"), "minecraft:logs", "plain id unchanged");
+
+        Path enPath = Path.of("src/main/resources/assets/onechunk/lang/en_us.json");
+        Path ruPath = Path.of("src/main/resources/assets/onechunk/lang/ru_ru.json");
+        if (!Files.exists(enPath) || !Files.exists(ruPath)) {
+            return;
+        }
+        Gson gson = new Gson();
+        Type mapType = new TypeToken<Map<String, String>>() {}.getType();
+        Map<String, String> en;
+        Map<String, String> ru;
+        try (Reader er = Files.newBufferedReader(enPath); Reader rr = Files.newBufferedReader(ruPath)) {
+            en = gson.fromJson(er, mapType);
+            ru = gson.fromJson(rr, mapType);
+        }
+        assertTrue(en.keySet().equals(ru.keySet()), "en_us and ru_ru must have identical keys");
+        for (String key : en.keySet()) {
+            assertEqStr(extractSpecs(en.get(key)), extractSpecs(ru.get(key)), "format spec parity for " + key);
+        }
+        for (Quest q : DefaultContent.defaultQuests()) {
+            assertTrue(en.containsKey(q.resolvedTitleKey()), "missing lang key for main quest: " + q.id);
+        }
+        for (Quest q : DefaultContent.defaultDailyQuests()) {
+            assertTrue(en.containsKey(q.resolvedTitleKey()), "missing lang key for daily quest: " + q.id);
+        }
+    }
+
+    private static String extractSpecs(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        Matcher m = FORMAT_SPEC.matcher(s);
+        while (m.find()) {
+            sb.append(m.group());
+        }
+        return sb.toString();
     }
 
     private static void assertEq(int actual, int expected, String label) {
         if (actual != expected) {
             throw new AssertionError(label + ": expected " + expected + " but got " + actual);
+        }
+    }
+
+    private static void assertEqStr(String actual, String expected, String label) {
+        if (!expected.equals(actual)) {
+            throw new AssertionError(label + ": expected '" + expected + "' but got '" + actual + "'");
         }
     }
 

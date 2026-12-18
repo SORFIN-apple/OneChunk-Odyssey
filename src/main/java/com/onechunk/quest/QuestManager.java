@@ -7,9 +7,11 @@ import com.onechunk.item.ModItems;
 import com.onechunk.message.MessageManager;
 import com.onechunk.network.OdysseyNetworking;
 import com.onechunk.network.OdysseySnapshot;
+import com.onechunk.permission.PermissionUtil;
 import com.onechunk.progress.ChunkScout;
 import com.onechunk.progress.WorldProgress;
 import com.onechunk.storage.StorageManager;
+import com.onechunk.util.ChunkMath;
 import net.minecraft.advancement.Advancement;
 import net.minecraft.advancement.AdvancementEntry;
 import net.minecraft.advancement.PlayerAdvancementTracker;
@@ -25,8 +27,10 @@ import net.minecraft.registry.tag.TagKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
-import net.minecraft.util.math.ChunkSectionPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import net.minecraft.world.biome.Biome;
@@ -37,6 +41,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
@@ -44,11 +49,15 @@ import java.util.Set;
 import java.util.UUID;
 
 public class QuestManager {
-    private static final double EXPAND_RAY_DISTANCE = 96.0D;
-    private static final double EXPAND_RAY_STEP = 0.5D;
     private static final long TICKS_PER_DAY = 24000L;
     private static final int MAX_PINS = 3;
+    private static final int MAX_PENDING_CHUNKS = 100_000;
+    private static final long WORLD_CORE_CONFIRM_MS = 10_000L;
+    private static final long SAVE_INTERVAL_MS = 5_000L;
     private static final String DRAGON_ADVANCEMENT_ID = "minecraft:end/kill_dragon";
+
+    public enum ExpandStatus { OPENED, NO_PENDING, NO_TARGET, DISABLED, COMPLETED, WRONG_DIMENSION }
+    public record ExpandResult(ExpandStatus status, int opened) {}
 
     private final ConfigManager configManager;
     private final StorageManager storageManager;
@@ -56,8 +65,12 @@ public class QuestManager {
     private final VoidChunkManager voidChunkManager;
     private final MessageManager messageManager;
     private final Map<UUID, Map<String, Integer>> inventorySnapshots = new HashMap<>();
+    private final Map<UUID, Long> worldCoreConfirmTimes = new HashMap<>();
 
     private MinecraftServer server;
+    private boolean dirtySave;
+    private boolean dirtySync;
+    private long lastSaveMs;
 
     public QuestManager(ConfigManager configManager, StorageManager storageManager, BorderManager borderManager, VoidChunkManager voidChunkManager, MessageManager messageManager) {
         this.configManager = configManager;
@@ -67,15 +80,53 @@ public class QuestManager {
         this.messageManager = messageManager;
     }
 
-    public void initialize(MinecraftServer server) {
+    public void initialize(MinecraftServer server, boolean clearSnapshots) {
         this.server = server;
-        inventorySnapshots.clear();
+        if (clearSnapshots) {
+            inventorySnapshots.clear();
+            worldCoreConfirmTimes.clear();
+        }
         migrateLinearProgress();
         voidChunkManager.ensureScoutForFrontier(server);
+        dirtySave = false;
+        dirtySync = false;
+        lastSaveMs = System.currentTimeMillis();
+    }
+
+    public void clearServer() {
+        this.server = null;
+        inventorySnapshots.clear();
+        worldCoreConfirmTimes.clear();
+        dirtySave = false;
+        dirtySync = false;
+    }
+
+    public void onPlayerDisconnect(UUID uuid) {
+        if (uuid == null) return;
+        inventorySnapshots.remove(uuid);
+        worldCoreConfirmTimes.remove(uuid);
+    }
+
+    public void flushDirty(MinecraftServer targetServer, boolean force) {
+        if (targetServer == null || storageManager.isLoadFailed()) return;
+        if (dirtySync) {
+            dirtySync = false;
+            syncAll();
+        }
+        if (dirtySave && (force || System.currentTimeMillis() - lastSaveMs >= SAVE_INTERVAL_MS)) {
+            dirtySave = false;
+            lastSaveMs = System.currentTimeMillis();
+            storageManager.save(targetServer);
+        }
+    }
+
+    private boolean isActiveChallenge() {
+        WorldProgress p = storageManager.getProgress();
+        return configManager.getConfig().enabled && p.initialized && !p.challengeCompleted && !storageManager.isLoadFailed();
     }
 
     public void onBlockMined(ServerPlayerEntity player, BlockState state) {
-        if (!configManager.getConfig().enabled) return;
+        if (!isActiveChallenge()) return;
 
         for (Quest q : incompleteQuestsOfType(QuestType.MINE_BLOCK)) {
             if (matchesBlock(q, state)) increment(player, q, 1);
@@ -86,7 +137,7 @@ public class QuestManager {
     }
 
     public void onMobKilled(ServerPlayerEntity player, EntityType<?> entityType) {
-        if (!configManager.getConfig().enabled) return;
+        if (!isActiveChallenge()) return;
 
         for (Quest q : incompleteQuestsOfType(QuestType.KILL_MOB)) {
             if (matchesEntity(q, entityType)) increment(player, q, 1);
@@ -97,7 +148,7 @@ public class QuestManager {
     }
 
     public void scanInventory(ServerPlayerEntity player) {
-        if (!configManager.getConfig().enabled) return;
+        if (!isActiveChallenge()) return;
 
         for (Quest q : incompleteQuestsOfType(QuestType.COLLECT_ITEM, QuestType.CRAFT_ITEM)) {
             trackInventoryGain(player, q);
@@ -108,7 +159,7 @@ public class QuestManager {
     }
 
     public void scanBiomes(ServerPlayerEntity player) {
-        if (!configManager.getConfig().enabled || player == null) return;
+        if (!isActiveChallenge() || player == null) return;
         List<Quest> biomeQuests = incompleteQuestsOfType(QuestType.VISIT_BIOME);
         if (biomeQuests.isEmpty()) return;
 
@@ -122,14 +173,13 @@ public class QuestManager {
     }
 
     public void scanAdvancements(ServerPlayerEntity player) {
-        if (!configManager.getConfig().enabled || server == null) return;
+        if (!isActiveChallenge() || server == null) return;
         initializeAdvancementBaseline(player);
 
         PlayerAdvancementTracker tracker = player.getAdvancementTracker();
         WorldProgress progress = storageManager.getProgress();
         boolean changed = false;
 
-        // Main quests of type ADVANCEMENT
         for (Quest q : incompleteQuestsOfType(QuestType.ADVANCEMENT)) {
             if (q.advancement == null || q.advancement.isBlank()) continue;
             AdvancementEntry adv = server.getAdvancementLoader().get(Identifier.tryParse(q.advancement));
@@ -145,11 +195,16 @@ public class QuestManager {
             return;
         }
 
+        // Only probe target advancement IDs instead of iterating all ~1,100+ server advancements every second
         int rewarded = 0;
-        for (AdvancementEntry adv : server.getAdvancementLoader().getAdvancements()) {
-            if (!shouldRewardAdvancement(adv, tracker)) continue;
-            String id = adv.id().toString();
+        Set<String> candidates = new HashSet<>(configManager.getConfig().advancements.specialRewards.keySet());
+        candidates.add(DRAGON_ADVANCEMENT_ID);
+        for (String id : candidates) {
             if (progress.rewardedAdvancements.contains(id)) continue;
+            Identifier parsed = Identifier.tryParse(id);
+            if (parsed == null) continue;
+            AdvancementEntry adv = server.getAdvancementLoader().get(parsed);
+            if (adv == null || !shouldRewardAdvancement(adv, tracker)) continue;
 
             progress.rewardedAdvancements.add(id);
             changed = true;
@@ -163,7 +218,7 @@ public class QuestManager {
                 rewarded += reward;
                 messageManager.advancementReward(player, adv, reward);
                 grantExpansionItems(player, reward);
-                messageManager.chunksAdded(player, reward, Advancement.getNameFromIdentity(adv).getString());
+                messageManager.chunksAdded(player, reward, Advancement.getNameFromIdentity(adv));
             }
         }
 
@@ -178,12 +233,17 @@ public class QuestManager {
 
     public void initializeAdvancementBaseline(ServerPlayerEntity player) {
         WorldProgress progress = storageManager.getProgress();
-        if (progress.advancementBaselineInitialized || server == null) return;
+        if (progress.advancementBaselineInitialized || server == null || player == null) return;
 
         PlayerAdvancementTracker tracker = player.getAdvancementTracker();
-        for (AdvancementEntry adv : server.getAdvancementLoader().getAdvancements()) {
-            if (shouldRewardAdvancement(adv, tracker) && tracker.getProgress(adv).isDone()) {
-                progress.rewardedAdvancements.add(adv.id().toString());
+        Set<String> candidates = new HashSet<>(configManager.getConfig().advancements.specialRewards.keySet());
+        candidates.add(DRAGON_ADVANCEMENT_ID);
+        for (String id : candidates) {
+            Identifier parsed = Identifier.tryParse(id);
+            if (parsed == null) continue;
+            AdvancementEntry adv = server.getAdvancementLoader().get(parsed);
+            if (adv != null && shouldRewardAdvancement(adv, tracker)) {
+                progress.rewardedAdvancements.add(id);
             }
         }
         progress.advancementBaselineInitialized = true;
@@ -191,35 +251,36 @@ public class QuestManager {
     }
 
     public void tickDaily(MinecraftServer server) {
-        if (server == null || !configManager.getConfig().enabled || !configManager.getConfig().daily.enabled) return;
-        WorldProgress progress = storageManager.getProgress();
-        if (!progress.initialized || progress.challengeCompleted) return;
-
+        if (server == null || !isActiveChallenge() || !configManager.getConfig().daily.enabled) return;
         ServerWorld overworld = server.getWorld(World.OVERWORLD);
         if (overworld == null) return;
 
+        WorldProgress progress = storageManager.getProgress();
         long day = Math.max(0L, overworld.getTimeOfDay() / TICKS_PER_DAY);
-        if (progress.dailyDay == day && !progress.dailyQuestIds.isEmpty()) return;
+        // Only advance forward so /time set 0 cannot trigger a free daily reroll
+        boolean needsInitialRoll = progress.dailyDay < 0L || (progress.dailyQuestIds.isEmpty() && !filteredDailyPool(progress).isEmpty());
+        if (!needsInitialRoll && day <= progress.dailyDay) return;
 
         boolean announce = progress.dailyDay >= 0L && !server.getPlayerManager().getPlayerList().isEmpty();
-        rollDailyQuests(day);
-        storageManager.save(server);
-        if (announce) {
-            messageManager.dailyStarted(server);
+        if (rollDailyQuests(day, day, false)) {
+            storageManager.save(server);
+            if (announce) {
+                messageManager.dailyStarted(server);
+            }
+            syncAll();
         }
-        syncAll();
     }
 
     public void rerollDailyNow() {
-        if (server == null) return;
+        if (server == null || !isActiveChallenge()) return;
         ServerWorld overworld = server.getWorld(World.OVERWORLD);
         long day = overworld == null ? 0L : Math.max(0L, overworld.getTimeOfDay() / TICKS_PER_DAY);
-        WorldProgress progress = storageManager.getProgress();
         long seedOffset = System.currentTimeMillis() & 0xFFFFL;
-        rollDailyQuests(day, day + seedOffset);
-        storageManager.save(server);
-        messageManager.dailyStarted(server);
-        syncAll();
+        if (rollDailyQuests(Math.max(day, storageManager.getProgress().dailyDay), day + seedOffset, true)) {
+            storageManager.save(server);
+            messageManager.dailyStarted(server);
+            syncAll();
+        }
     }
 
     public void completeCurrentQuest() {
@@ -227,28 +288,53 @@ public class QuestManager {
     }
 
     public void completeCurrentQuest(ServerPlayerEntity player) {
+        if (!isActiveChallenge()) return;
         incompleteQuests().stream().findFirst().ifPresent(q -> completeQuest(player, q));
     }
 
     public void addChunks(int amount) {
+        if (amount <= 0) return;
         addPendingChunks(amount);
         storageManager.save(server);
         syncAll();
     }
 
     public void addChunks(ServerPlayerEntity player, int amount) {
+        if (amount <= 0) return;
         addPendingChunks(amount);
         grantExpansionItems(player, amount);
         storageManager.save(server);
         syncAll();
     }
 
-    public boolean expand(String direction, int amount) {
+    private ExpandStatus checkExpandReady(ServerPlayerEntity player) {
         WorldProgress progress = storageManager.getProgress();
+        if (!configManager.getConfig().enabled || server == null || !progress.initialized || storageManager.isLoadFailed()) {
+            return ExpandStatus.DISABLED;
+        }
+        if (progress.challengeCompleted) {
+            return ExpandStatus.COMPLETED;
+        }
+        if (player != null) {
+            var dim = player.getWorld().getRegistryKey();
+            if (dim != World.OVERWORLD && dim != World.NETHER) {
+                return ExpandStatus.WRONG_DIMENSION;
+            }
+        }
         progress.initializeChunkBoundsFromCenter();
-        int spend = Math.min(Math.max(1, amount), progress.pendingChunks);
-        if (spend <= 0) return false;
+        if (progress.pendingChunks <= 0) {
+            return ExpandStatus.NO_PENDING;
+        }
+        return ExpandStatus.OPENED;
+    }
 
+    public ExpandResult expand(ServerPlayerEntity player, String direction, int amount) {
+        ExpandStatus ready = checkExpandReady(player);
+        if (ready != ExpandStatus.OPENED) {
+            return new ExpandResult(ready, 0);
+        }
+        WorldProgress progress = storageManager.getProgress();
+        int spend = Math.min(Math.max(1, amount), progress.pendingChunks);
         int opened = 0;
         for (int i = 0; i < spend; i++) {
             int[] next = nextChunkInDirection(progress, direction);
@@ -257,62 +343,67 @@ public class QuestManager {
             voidChunkManager.materialize(server, next[0], next[1]);
             opened++;
         }
-        if (opened <= 0) return false;
+        if (opened <= 0) {
+            return new ExpandResult(ExpandStatus.NO_TARGET, 0);
+        }
 
-        progress.pendingChunks -= opened;
+        progress.pendingChunks = Math.max(0, progress.pendingChunks - opened);
         progress.unlockedChunks = progress.openChunkCount();
+        if (player != null && !player.isCreative()) {
+            consumeExpanderItems(player, opened);
+        }
         voidChunkManager.ensureScoutForFrontier(server);
         borderManager.apply(server, progress);
         storageManager.save(server);
         syncAll();
-        return true;
+        return new ExpandResult(ExpandStatus.OPENED, opened);
     }
 
     public boolean expandChunkFromMap(ServerPlayerEntity player, int owChunkX, int owChunkZ) {
-        WorldProgress progress = storageManager.getProgress();
-        if (!configManager.getConfig().enabled || server == null || !progress.initialized) return false;
-        progress.initializeChunkBoundsFromCenter();
-        if (progress.pendingChunks <= 0) {
-            messageManager.noPendingChunks(player);
+        ExpandStatus ready = checkExpandReady(player);
+        if (ready != ExpandStatus.OPENED) {
+            if (ready == ExpandStatus.NO_PENDING) messageManager.noPendingChunks(player);
+            else if (ready == ExpandStatus.WRONG_DIMENSION) messageManager.chunkOpenDimensionBlocked(player);
             return false;
         }
+        WorldProgress progress = storageManager.getProgress();
         if (!progress.canOpenChunk(owChunkX, owChunkZ)) {
             messageManager.chunkOpenFailed(player);
             return false;
         }
 
-        openOverworldChunk(player, owChunkX, owChunkZ);
-        if (!player.isCreative()) {
-            consumeOneExpanderItem(player);
-        }
+        openOverworldChunk(player, owChunkX, owChunkZ, !player.isCreative());
         return true;
     }
 
     public boolean expandLookedChunk(ServerPlayerEntity player) {
-        WorldProgress progress = storageManager.getProgress();
-        if (!configManager.getConfig().enabled || server == null || !progress.initialized) return false;
-        progress.initializeChunkBoundsFromCenter();
-        if (progress.pendingChunks <= 0) {
-            messageManager.noPendingChunks(player);
+        ExpandStatus ready = checkExpandReady(player);
+        if (ready != ExpandStatus.OPENED) {
+            if (ready == ExpandStatus.NO_PENDING) messageManager.noPendingChunks(player);
+            else if (ready == ExpandStatus.WRONG_DIMENSION) messageManager.chunkOpenDimensionBlocked(player);
             return false;
         }
-
+        WorldProgress progress = storageManager.getProgress();
         int[] target = selectedClosedOverworldChunk(player, progress);
         if (target == null) {
             messageManager.chunkOpenFailed(player);
             return false;
         }
 
-        openOverworldChunk(player, target[0], target[1]);
+        // Hand-held ChunkExpanderItem decrements its own stack in ChunkExpanderItem.use()
+        openOverworldChunk(player, target[0], target[1], false);
         return true;
     }
 
-    private void openOverworldChunk(ServerPlayerEntity player, int owChunkX, int owChunkZ) {
+    private void openOverworldChunk(ServerPlayerEntity player, int owChunkX, int owChunkZ, boolean consumeInventoryToken) {
         WorldProgress progress = storageManager.getProgress();
         progress.openChunk(owChunkX, owChunkZ);
         voidChunkManager.materialize(server, owChunkX, owChunkZ);
         progress.pendingChunks = Math.max(0, progress.pendingChunks - 1);
         progress.unlockedChunks = progress.openChunkCount();
+        if (consumeInventoryToken && player != null) {
+            consumeExpanderItems(player, 1);
+        }
         voidChunkManager.ensureScoutForFrontier(server);
         borderManager.apply(server, progress);
         storageManager.save(server);
@@ -320,18 +411,28 @@ public class QuestManager {
         syncAll();
     }
 
-    private void consumeOneExpanderItem(ServerPlayerEntity player) {
-        for (int i = 0; i < player.getInventory().size(); i++) {
+    private void consumeExpanderItems(ServerPlayerEntity player, int count) {
+        int left = count;
+        for (int i = 0; i < player.getInventory().size() && left > 0; i++) {
             ItemStack stack = player.getInventory().getStack(i);
             if (stack.isOf(ModItems.CHUNK_EXPANDER)) {
-                stack.decrement(1);
-                return;
+                int take = Math.min(left, stack.getCount());
+                stack.decrement(take);
+                left -= take;
             }
         }
     }
 
+    private boolean isValidQuestId(String questId) {
+        if (questId == null || questId.isBlank()) return false;
+        for (Quest q : configManager.getConfig().quests) {
+            if (questId.equals(q.id)) return true;
+        }
+        return storageManager.getProgress().dailyQuestIds.contains(questId);
+    }
+
     public void togglePin(ServerPlayerEntity player, String questId) {
-        if (player == null || questId == null || questId.isBlank()) return;
+        if (player == null || !isValidQuestId(questId)) return;
         WorldProgress progress = storageManager.getProgress();
         List<String> pins = progress.pinnedQuests.computeIfAbsent(player.getUuidAsString(), k -> new ArrayList<>());
         if (pins.contains(questId)) {
@@ -342,14 +443,16 @@ public class QuestManager {
             }
             pins.add(questId);
         }
-        storageManager.save(server);
+        dirtySave = true;
         syncPlayer(player);
     }
 
     public void reset() {
         inventorySnapshots.clear();
+        worldCoreConfirmTimes.clear();
+        voidChunkManager.clearRuntimeQueues();
         storageManager.initializeFromSpawn(server, configManager.getConfig());
-        voidChunkManager.hideClosedChunksNearStart(server);
+        voidChunkManager.hideClosedChunksNearStart(server, true);
         voidChunkManager.ensureScoutForFrontier(server);
         for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             voidChunkManager.ensurePlayerInsideOpenChunk(player);
@@ -378,22 +481,33 @@ public class QuestManager {
 
         OdysseySnapshot snap = new OdysseySnapshot();
         snap.enabled = cfg.enabled;
-        snap.dragonDefeated = progress.dragonDefeated;
         snap.challengeCompleted = progress.challengeCompleted;
-        snap.unlockedChunks = progress.unlockedChunks;
+        snap.unlockedChunks = progress.openChunkCount();
         snap.pendingChunks = progress.pendingChunks;
         snap.centerChunkX = progress.centerChunkX;
         snap.centerChunkZ = progress.centerChunkZ;
-        snap.centerX = progress.centerX;
-        snap.centerZ = progress.centerZ;
         snap.netherBaseChunkX = progress.netherBaseChunkX();
         snap.netherBaseChunkZ = progress.netherBaseChunkZ();
         if (player != null) {
-            snap.playerChunkX = ChunkSectionPos.getSectionCoord(player.getX());
-            snap.playerChunkZ = ChunkSectionPos.getSectionCoord(player.getZ());
+            snap.playerChunkX = ChunkMath.floorChunk(player.getX());
+            snap.playerChunkZ = ChunkMath.floorChunk(player.getZ());
+            snap.playerYaw = player.getYaw();
             snap.playerDimension = player.getWorld().getRegistryKey() == World.NETHER ? "the_nether"
                     : player.getWorld().getRegistryKey() == World.END ? "the_end" : "overworld";
             snap.pinnedQuestIds = new ArrayList<>(progress.pinnedQuests.getOrDefault(player.getUuidAsString(), List.of()));
+        }
+        if (server != null) {
+            for (ServerPlayerEntity other : server.getPlayerManager().getPlayerList()) {
+                OdysseySnapshot.PlayerMarker pm = new OdysseySnapshot.PlayerMarker();
+                pm.name = other.getName().getString();
+                pm.x = other.getX();
+                pm.z = other.getZ();
+                pm.yaw = other.getYaw();
+                pm.dim = other.getWorld().getRegistryKey() == World.NETHER ? "the_nether"
+                        : other.getWorld().getRegistryKey() == World.END ? "the_end" : "overworld";
+                pm.self = player != null && other.getUuid().equals(player.getUuid());
+                snap.players.add(pm);
+            }
         }
 
         snap.dailyEnabled = cfg.daily.enabled;
@@ -407,7 +521,6 @@ public class QuestManager {
             snap.ticksUntilNextDay = TICKS_PER_DAY - (timeOfDay % TICKS_PER_DAY);
         }
 
-        // Chapters with live done/total counts
         Map<String, OdysseySnapshot.ChapterEntry> chapterMap = new HashMap<>();
         List<Chapter> sortedChapters = new ArrayList<>(cfg.chapters);
         sortedChapters.sort(Comparator.comparingInt(c -> c.order));
@@ -446,18 +559,20 @@ public class QuestManager {
             dto.rewarded = progress.rewardedAdvancements.contains(entry.getKey());
             dto.title = resolveAdvancementTitle(entry.getKey());
             Identifier parsed = Identifier.tryParse(entry.getKey());
-            if (parsed != null) {
+            if (parsed != null && "minecraft".equals(parsed.getNamespace())) {
                 dto.titleKey = "advancements." + parsed.getPath().replace('/', '.') + ".title";
             }
             snap.advancements.add(dto);
         }
 
-        // Open + frontier chunk map entries (with biome scout info)
+        // Compact palette-encoded chunk entries: [x, z, biomeIdx, surfaceY, flags, lavaY]
+        Map<String, Integer> paletteIndex = new HashMap<>();
         Set<String> frontierKeys = new HashSet<>();
         int[] dirs = {-1, 0, 1};
         for (String key : progress.openChunks) {
-            int[] c = WorldProgress.parseChunkKey(key);
-            snap.openChunks.add(toChunkDto(progress, c[0], c[1], true));
+            int[] c = WorldProgress.parseChunkKeyOrNull(key);
+            if (c == null) continue;
+            snap.chunks.add(packChunkDto(progress, c[0], c[1], true, paletteIndex, snap.biomePalette));
             for (int dx : dirs) {
                 for (int dz : dirs) {
                     if (Math.abs(dx) + Math.abs(dz) != 1) continue;
@@ -466,7 +581,7 @@ public class QuestManager {
                     if (!progress.isChunkOpen(nx, nz)) {
                         String fk = WorldProgress.chunkKey(nx, nz);
                         if (frontierKeys.add(fk)) {
-                            snap.frontierChunks.add(toChunkDto(progress, nx, nz, false));
+                            snap.chunks.add(packChunkDto(progress, nx, nz, false, paletteIndex, snap.biomePalette));
                         }
                     }
                 }
@@ -474,6 +589,35 @@ public class QuestManager {
         }
 
         return snap;
+    }
+
+    private int[] packChunkDto(WorldProgress progress, int x, int z, boolean open, Map<String, Integer> paletteIndex, List<String> palette) {
+        ChunkScout scout = progress.scoutCache.get(WorldProgress.chunkKey(x, z));
+        String biomeId = scout == null || scout.biomeId == null ? "" : scout.biomeId;
+        int biomeIdx = paletteIndex.computeIfAbsent(biomeId, b -> {
+            palette.add(b);
+            return palette.size() - 1;
+        });
+        if (scout == null) {
+            int flags = OdysseySnapshot.packChunkFlags(open, false, false, false, false, false, false, false, true);
+            return new int[]{x, z, biomeIdx, 64, flags, Integer.MIN_VALUE, 0};
+        }
+        int flags = OdysseySnapshot.packChunkFlags(
+                open,
+                scout.hasSurfaceWater,
+                scout.hasDeepWater,
+                scout.hasSurfaceLava,
+                scout.hasDeepLava,
+                scout.hasBlockEntity,
+                scout.hasLootContainer,
+                scout.scoutVersion == 1,
+                scout.scoutVersion == 0
+        );
+        int wPos = scout.waterPos >= 0 ? (scout.waterPos & 0xFF) : 0x88;
+        int lPos = scout.lavaPos >= 0 ? (scout.lavaPos & 0xFF) : 0x88;
+        int cPos = scout.lootPos >= 0 ? (scout.lootPos & 0xFF) : 0x88;
+        int packedPos = (wPos << 16) | (lPos << 8) | cPos;
+        return new int[]{x, z, biomeIdx, scout.surfaceY, flags, scout.lavaY, packedPos};
     }
 
     private OdysseySnapshot.QuestEntry toQuestDto(Quest q, boolean daily) {
@@ -492,22 +636,6 @@ public class QuestManager {
         return qe;
     }
 
-    private OdysseySnapshot.ChunkEntry toChunkDto(WorldProgress progress, int x, int z, boolean open) {
-        OdysseySnapshot.ChunkEntry ce = new OdysseySnapshot.ChunkEntry();
-        ce.x = x;
-        ce.z = z;
-        ce.open = open;
-        ChunkScout scout = progress.scoutCache.get(WorldProgress.chunkKey(x, z));
-        if (scout != null) {
-            ce.biomeId = scout.biomeId;
-            ce.surfaceY = scout.surfaceY;
-            ce.hasWater = scout.hasWater;
-            ce.hasLava = scout.hasLava;
-            ce.hasBlockEntity = scout.hasBlockEntity;
-        }
-        return ce;
-    }
-
     private String resolveAdvancementTitle(String id) {
         if (server != null) {
             AdvancementEntry adv = server.getAdvancementLoader().get(Identifier.tryParse(id));
@@ -520,72 +648,79 @@ public class QuestManager {
         return raw.replace('_', ' ');
     }
 
-    public String statusText() {
+    public Text statusText() {
         WorldProgress p = storageManager.getProgress();
         if (p.challengeCompleted) {
-            return "&6&l* Onechunk Odyssey Complete *\n&fThe Ender Dragon is down.\n&aThe whole world is open.";
+            return Text.translatable("cmd.onechunk.status_complete").formatted(Formatting.GOLD);
         }
         int dailyDone = (int) p.dailyQuestIds.stream().filter(p.completedDailyQuests::contains).count();
-        return "&b&l* Onechunk Odyssey *\n"
-                + "&7Open chunks: &a" + p.unlockedChunks + "  &7Ready: &b" + p.pendingChunks + "\n"
-                + "&7Main quests: &e" + p.completedQuests.size() + "&7/&e" + configManager.getConfig().quests.size()
-                + "  &7Chapters: &d" + p.completedChapters.size() + "&7/&d" + configManager.getConfig().chapters.size() + "\n"
-                + "&7Daily: &6" + dailyDone + "&7/&6" + p.dailyQuestIds.size() + "  &7Streak: &e" + p.dailyStreak + "d\n"
-                + "&7Press &e[J] &7to open the full Quest Journal & Map.";
+        return Text.translatable(
+                "cmd.onechunk.status_body",
+                p.openChunkCount(),
+                p.pendingChunks,
+                p.completedQuests.size(),
+                configManager.getConfig().quests.size(),
+                p.completedChapters.size(),
+                configManager.getConfig().chapters.size(),
+                dailyDone,
+                p.dailyQuestIds.size(),
+                p.dailyStreak
+        );
     }
 
-    public String compactQuestText() {
+    public Text compactQuestText() {
         WorldProgress p = storageManager.getProgress();
         if (p.challengeCompleted) {
-            return configManager.getConfig().messages.questlineCompleted;
+            return Text.translatable("msg.onechunk.world_unbound");
         }
         List<Quest> incomplete = incompleteQuests();
         if (incomplete.isEmpty()) {
-            return configManager.getConfig().messages.allQuestsCompleted;
+            return Text.translatable("msg.onechunk.all_quests_completed");
         }
-        StringBuilder sb = new StringBuilder("&b&l* Active Quests * &7(" + incomplete.size() + " left)");
+        MutableText out = Text.translatable("cmd.onechunk.quest_header", incomplete.size()).formatted(Formatting.AQUA);
         int shown = Math.min(5, incomplete.size());
         for (int i = 0; i < shown; i++) {
             Quest q = incomplete.get(i);
-            sb.append("\n&7- &f").append(q.displayName())
-                    .append(" &7(&a").append(progressFor(q)).append("&7/&a").append(Math.max(1, q.amount)).append("&7) &b+")
-                    .append(q.rewardChunksOrDefault(configManager.getConfig().chunksPerQuest));
+            Text qName = Text.translatableWithFallback(q.resolvedTitleKey(), q.displayName());
+            int rw = q.rewardChunksOrDefault(configManager.getConfig().chunksPerQuest);
+            out.append("\n").append(Text.translatable("cmd.onechunk.quest_line", qName, progressFor(q), Math.max(1, q.amount), rw));
         }
         if (incomplete.size() > shown) {
-            sb.append("\n&8...and ").append(incomplete.size() - shown).append(" more in the Journal (J)");
+            out.append("\n").append(Text.translatable("cmd.onechunk.quest_more", incomplete.size() - shown));
         }
-        return sb.toString();
+        return out;
     }
 
-    public String dailyText() {
+    public Text dailyText() {
         if (!configManager.getConfig().daily.enabled) {
-            return "&8Daily quests are disabled.";
+            return Text.translatable("ui.onechunk.daily.disabled").formatted(Formatting.GRAY);
         }
         WorldProgress p = storageManager.getProgress();
         if (p.dailyQuestIds.isEmpty()) {
-            return "&e&l* Daily Quests *\n&7Fresh goals arrive with the next day.";
+            return Text.translatable("cmd.onechunk.daily_empty").formatted(Formatting.YELLOW);
         }
         int done = 0;
-        StringBuilder sb = new StringBuilder("&e&l* Daily Quests * &8Day ").append(p.dailyDay)
-                .append(" &7| Streak: &e").append(p.dailyStreak).append("d");
+        MutableText out = Text.translatable("cmd.onechunk.daily_header", p.dailyDay, p.dailyStreak).formatted(Formatting.YELLOW);
         for (String id : p.dailyQuestIds) {
             Optional<Quest> opt = dailyQuestById(id);
             if (opt.isEmpty()) continue;
             Quest q = opt.get();
             boolean completed = isDailyCompleted(q);
             if (completed) done++;
-            sb.append("\n").append(completed ? "&a[✓] " : "&7[ ] ")
-                    .append("&f").append(q.displayName())
-                    .append(" &7(").append(completed ? "&a" : "&e")
-                    .append(completed ? q.amount : dailyProgressFor(q)).append("&7/")
-                    .append(Math.max(1, q.amount)).append("&7)");
+            Text qName = Text.translatableWithFallback(q.resolvedTitleKey(), q.displayName());
+            out.append("\n").append(Text.translatable(
+                    completed ? "cmd.onechunk.daily_line_done" : "cmd.onechunk.daily_line_open",
+                    qName,
+                    completed ? q.amount : dailyProgressFor(q),
+                    Math.max(1, q.amount)
+            ));
         }
         if (done >= p.dailyQuestIds.size()) {
-            sb.append("\n&aAll daily goals done! Daily Sweep bonus claimed.");
+            out.append("\n").append(Text.translatable("ui.onechunk.daily.sweep_done").formatted(Formatting.GREEN));
         } else {
-            sb.append("\n&7Sweep bonus: &6+").append(configManager.getConfig().daily.sweepBonusChunks).append(" chunks &7for completing all!");
+            out.append("\n").append(Text.translatable("cmd.onechunk.daily_sweep_hint", configManager.getConfig().daily.sweepBonusChunks));
         }
-        return sb.toString();
+        return out;
     }
 
     private void increment(ServerPlayerEntity player, Quest quest, int amount) {
@@ -618,14 +753,18 @@ public class QuestManager {
             return;
         }
         if (current > prev) {
+            int gain = current - prev;
             snaps.put(key, current);
-            setDailyProgress(player, quest, dailyProgressFor(quest) + (current - prev));
+            setDailyProgress(player, quest, dailyProgressFor(quest) + gain);
+        } else if (current < prev) {
+            // Lower baseline when player spends/crafts items so legitimate progress is never permanently locked
+            snaps.put(key, current);
         }
     }
 
     private void setProgress(ServerPlayerEntity player, Quest quest, int value) {
         if (quest == null || isCompleted(quest)) return;
-        int normalized = Math.max(0, Math.min(value, quest.amount));
+        int normalized = Math.max(0, Math.min(value, Math.max(1, quest.amount)));
         int previous = progressFor(quest);
         if (normalized == previous && normalized < quest.amount) return;
 
@@ -639,14 +778,14 @@ public class QuestManager {
         if (normalized >= quest.amount) {
             completeQuest(player, quest);
         } else {
-            storageManager.save(server);
-            syncAll();
+            dirtySave = true;
+            dirtySync = true;
         }
     }
 
     private void setDailyProgress(ServerPlayerEntity player, Quest quest, int value) {
         if (quest == null || isDailyCompleted(quest)) return;
-        int normalized = Math.max(0, Math.min(value, quest.amount));
+        int normalized = Math.max(0, Math.min(value, Math.max(1, quest.amount)));
         int previous = dailyProgressFor(quest);
         if (normalized == previous && normalized < quest.amount) return;
 
@@ -660,8 +799,8 @@ public class QuestManager {
         if (normalized >= quest.amount) {
             completeDailyQuest(player, quest);
         } else {
-            storageManager.save(server);
-            syncAll();
+            dirtySave = true;
+            dirtySync = true;
         }
     }
 
@@ -677,22 +816,22 @@ public class QuestManager {
         messageManager.questCompleted(server, player, quest, reward);
         if (player != null && reward > 0) {
             grantExpansionItems(player, reward);
-            messageManager.chunksAdded(player, reward, quest.displayName());
+            messageManager.chunksAdded(player, reward, Text.translatableWithFallback(quest.resolvedTitleKey(), quest.displayName()));
         }
 
-        checkChapterCompletion(player, quest.chapterId);
-        if (DRAGON_ADVANCEMENT_ID.equals(quest.advancement)) {
+        boolean dragonNow = DRAGON_ADVANCEMENT_ID.equals(quest.advancement);
+        checkChapterCompletion(player, quest.chapterId, dragonNow);
+        if (dragonNow) {
             onDragonDefeated(player);
         }
+        dirtySave = false;
+        dirtySync = false;
+        lastSaveMs = System.currentTimeMillis();
         storageManager.save(server);
         syncAll();
-
-        if (player != null) {
-            scanInventory(player);
-        }
     }
 
-    private void checkChapterCompletion(ServerPlayerEntity player, String chapterId) {
+    private void checkChapterCompletion(ServerPlayerEntity player, String chapterId, boolean finaleDragonFollows) {
         if (chapterId == null || chapterId.isBlank()) return;
         WorldProgress progress = storageManager.getProgress();
         if (progress.completedChapters.contains(chapterId)) return;
@@ -715,7 +854,7 @@ public class QuestManager {
                     grantExpansionItems(player, bonus);
                 }
             }
-            messageManager.chapterCompleted(server, chapter, bonus);
+            messageManager.chapterCompleted(server, chapter, bonus, finaleDragonFollows);
         }
     }
 
@@ -732,10 +871,9 @@ public class QuestManager {
             grantExpansionItems(player, reward);
         }
 
-        // Daily Sweep bonus + Streak!
         boolean allDone = !progress.dailyQuestIds.isEmpty()
                 && progress.dailyQuestIds.stream().allMatch(progress.completedDailyQuests::contains);
-        if (allDone && !progress.dailySweepClaimed) {
+        if (allDone && !progress.dailySweepClaimed && progress.lastSweepDay < progress.dailyDay) {
             progress.dailySweepClaimed = true;
             if (progress.lastSweepDay == progress.dailyDay - 1) {
                 progress.dailyStreak += 1;
@@ -753,6 +891,9 @@ public class QuestManager {
             messageManager.dailySweep(server, progress.dailyStreak, bonus);
         }
 
+        dirtySave = false;
+        dirtySync = false;
+        lastSaveMs = System.currentTimeMillis();
         storageManager.save(server);
         syncAll();
     }
@@ -760,8 +901,8 @@ public class QuestManager {
     private void onDragonDefeated(ServerPlayerEntity killer) {
         WorldProgress progress = storageManager.getProgress();
         if (progress.dragonDefeated) return;
-        progress.dragonDefeated = true;
         if (killer != null) {
+            progress.dragonDefeated = true;
             grantWorldCore(killer);
         }
         messageManager.dragonDefeated(server, killer);
@@ -779,12 +920,27 @@ public class QuestManager {
 
     public boolean unbindWorld(ServerPlayerEntity player) {
         WorldProgress progress = storageManager.getProgress();
-        if (progress.challengeCompleted) {
+        if (progress.challengeCompleted || progress.questlineRewardClaimed) {
             if (player != null) {
-                player.sendMessage(net.minecraft.text.Text.translatable("item.onechunk.world_core.already_open")
-                        .formatted(net.minecraft.util.Formatting.GREEN), true);
+                player.sendMessage(Text.translatable("item.onechunk.world_core.already_open").formatted(Formatting.GREEN), true);
             }
             return false;
+        }
+        if (player != null && configManager.getConfig().worldCoreAdminOnly
+                && !PermissionUtil.has(player.getCommandSource(), "onechunk.admin", 2)) {
+            player.sendMessage(Text.translatable("item.onechunk.world_core.admin_only").formatted(Formatting.RED), true);
+            return false;
+        }
+        // Two-step confirmation within 10s prevents accidental irreversible world unbind
+        if (player != null) {
+            long now = System.currentTimeMillis();
+            Long firstTap = worldCoreConfirmTimes.get(player.getUuid());
+            if (firstTap == null || now - firstTap > WORLD_CORE_CONFIRM_MS) {
+                worldCoreConfirmTimes.put(player.getUuid(), now);
+                player.sendMessage(Text.translatable("item.onechunk.world_core.confirm_second").formatted(Formatting.LIGHT_PURPLE, Formatting.BOLD), true);
+                return false;
+            }
+            worldCoreConfirmTimes.remove(player.getUuid());
         }
         completeChallenge();
         return true;
@@ -796,21 +952,25 @@ public class QuestManager {
         progress.questlineRewardClaimed = true;
         progress.challengeCompleted = true;
         progress.pendingChunks = 0;
-        voidChunkManager.materializeAllSnapshots(server);
+        int queued = voidChunkManager.materializeAllSnapshots(server);
         borderManager.apply(server, progress);
         messageManager.questlineCompleted(server);
+        if (queued > 0 && server != null) {
+            server.getPlayerManager().broadcast(Text.translatable("msg.onechunk.restoring_queue", queued).formatted(Formatting.GRAY), false);
+        }
         storageManager.save(server);
         syncAll();
     }
 
     private void addPendingChunks(int amount) {
+        if (amount <= 0) return;
         WorldProgress progress = storageManager.getProgress();
-        progress.pendingChunks = Math.max(0, progress.pendingChunks + amount);
+        progress.pendingChunks = (int) Math.min(MAX_PENDING_CHUNKS, Math.max(0L, (long) progress.pendingChunks + amount));
     }
 
     private void grantExpansionItems(ServerPlayerEntity player, int amount) {
         if (player == null || amount <= 0) return;
-        int remaining = amount;
+        int remaining = Math.min(amount, MAX_PENDING_CHUNKS);
         while (remaining > 0) {
             int size = Math.min(64, remaining);
             ItemStack stack = new ItemStack(ModItems.CHUNK_EXPANDER, size);
@@ -824,56 +984,23 @@ public class QuestManager {
     private int[] selectedClosedOverworldChunk(ServerPlayerEntity player, WorldProgress progress) {
         Vec3d start = player.getCameraPosVec(1.0F);
         Vec3d look = player.getRotationVec(1.0F);
-        double horiz = Math.sqrt(look.x * look.x + look.z * look.z);
-        if (horiz < 0.05D) return null;
-
         boolean inNether = player.getWorld().getRegistryKey() == World.NETHER;
-        double dx = look.x / horiz;
-        double dz = look.z / horiz;
-        int prevX = ChunkSectionPos.getSectionCoord(start.x);
-        int prevZ = ChunkSectionPos.getSectionCoord(start.z);
-
-        for (double dist = 0.0D; dist <= EXPAND_RAY_DISTANCE; dist += EXPAND_RAY_STEP) {
-            int cx = ChunkSectionPos.getSectionCoord(start.x + dx * dist);
-            int cz = ChunkSectionPos.getSectionCoord(start.z + dz * dist);
-            if (cx == prevX && cz == prevZ) continue;
-            prevX = cx;
-            prevZ = cz;
-            int[] ow = inNether ? progress.overworldChunkForNetherChunk(cx, cz) : new int[]{cx, cz};
-            if (progress.canOpenChunk(ow[0], ow[1])) {
-                return ow;
-            }
-        }
-        return null;
+        return ChunkMath.raycastTarget(
+                start.x, start.z, look.x, look.z, inNether,
+                progress.centerChunkX, progress.centerChunkZ,
+                progress.netherBaseChunkX(), progress.netherBaseChunkZ(),
+                progress::isChunkOpen, true
+        );
     }
 
     private int[] nextChunkInDirection(WorldProgress progress, String direction) {
-        return switch (direction.toLowerCase()) {
-            case "north" -> edgeCandidate(progress, 0, -1);
-            case "south" -> edgeCandidate(progress, 0, 1);
-            case "west" -> edgeCandidate(progress, -1, 0);
-            case "east" -> edgeCandidate(progress, 1, 0);
+        return switch (direction.toLowerCase(Locale.ROOT)) {
+            case "north" -> ChunkMath.edgeCandidate(progress.openChunks, progress.centerChunkX, progress.centerChunkZ, 0, -1);
+            case "south" -> ChunkMath.edgeCandidate(progress.openChunks, progress.centerChunkX, progress.centerChunkZ, 0, 1);
+            case "west" -> ChunkMath.edgeCandidate(progress.openChunks, progress.centerChunkX, progress.centerChunkZ, -1, 0);
+            case "east" -> ChunkMath.edgeCandidate(progress.openChunks, progress.centerChunkX, progress.centerChunkZ, 1, 0);
             default -> null;
         };
-    }
-
-    private int[] edgeCandidate(WorldProgress progress, int dx, int dz) {
-        int[] best = null;
-        long bestScore = Long.MAX_VALUE;
-        for (String key : progress.openChunks) {
-            int[] c = WorldProgress.parseChunkKey(key);
-            int nx = c[0] + dx;
-            int nz = c[1] + dz;
-            if (progress.isChunkOpen(nx, nz)) continue;
-            long dist = Math.abs(nx - progress.centerChunkX) + Math.abs(nz - progress.centerChunkZ);
-            long forward = dx != 0 ? Math.abs(nx - progress.centerChunkX) : Math.abs(nz - progress.centerChunkZ);
-            long score = forward * 1000L + dist;
-            if (score < bestScore) {
-                bestScore = score;
-                best = new int[]{nx, nz};
-            }
-        }
-        return best;
     }
 
     private boolean shouldPingProgress(int previous, int current, int amount) {
@@ -906,22 +1033,21 @@ public class QuestManager {
 
     private List<Quest> incompleteQuestsOfType(QuestType... types) {
         List<QuestType> wanted = List.of(types);
-        return incompleteQuests().stream().filter(q -> wanted.contains(q.type)).toList();
-    }
-
-    private List<Quest> activeDailyQuests() {
-        WorldProgress p = storageManager.getProgress();
-        List<Quest> list = new ArrayList<>();
-        for (String id : p.dailyQuestIds) {
-            dailyQuestById(id).filter(q -> !isDailyCompleted(q)).ifPresent(list::add);
+        List<Quest> out = new ArrayList<>();
+        for (Quest q : configManager.getConfig().quests) {
+            if (!isCompleted(q) && wanted.contains(q.type)) out.add(q);
         }
-        return list;
+        return out;
     }
 
     private List<Quest> activeDailyQuestsOfType(QuestType... types) {
         if (!configManager.getConfig().daily.enabled) return List.of();
         List<QuestType> wanted = List.of(types);
-        return activeDailyQuests().stream().filter(q -> wanted.contains(q.type)).toList();
+        List<Quest> out = new ArrayList<>();
+        for (String id : storageManager.getProgress().dailyQuestIds) {
+            dailyQuestById(id).filter(q -> !isDailyCompleted(q) && wanted.contains(q.type)).ifPresent(out::add);
+        }
+        return out;
     }
 
     private boolean isCompleted(Quest q) {
@@ -947,19 +1073,23 @@ public class QuestManager {
         return configManager.getConfig().daily.quests.stream().filter(q -> questId.equals(q.id)).findFirst();
     }
 
-    private void rollDailyQuests(long day) {
-        rollDailyQuests(day, day);
-    }
-
-    private void rollDailyQuests(long day, long seedDay) {
-        WorldProgress progress = storageManager.getProgress();
+    private List<Quest> filteredDailyPool(WorldProgress progress) {
         boolean netherUnlocked = progress.completedQuests.contains("visit_nether")
                 || progress.completedChapters.contains("deep_earth")
                 || progress.openChunkCount() >= 15;
         List<Quest> pool = new ArrayList<>(configManager.getConfig().daily.quests);
-        pool.removeIf(q -> q.id == null || q.id.isBlank());
+        pool.removeIf(q -> q == null || q.id == null || q.id.isBlank());
         if (!netherUnlocked) {
             pool.removeIf(QuestManager::isNetherDaily);
+        }
+        return pool;
+    }
+
+    private boolean rollDailyQuests(long day, long seedDay, boolean isAdminReroll) {
+        WorldProgress progress = storageManager.getProgress();
+        List<Quest> pool = filteredDailyPool(progress);
+        if (pool.isEmpty()) {
+            return false;
         }
         long seed = seedDay * 341873128712L
                 + progress.centerChunkX * 132897987541L
@@ -968,7 +1098,10 @@ public class QuestManager {
 
         int count = Math.min(Math.max(1, configManager.getConfig().daily.questsPerDay), pool.size());
         progress.dailyDay = day;
-        progress.dailySweepClaimed = false;
+        // Keep sweep claimed on same-day admin reroll so streak cannot reset to 1 or double-award
+        if (!isAdminReroll || progress.lastSweepDay < day) {
+            progress.dailySweepClaimed = false;
+        }
         progress.dailyQuestIds = new ArrayList<>();
         progress.dailyQuestProgress = new HashMap<>();
         progress.completedDailyQuests = new HashSet<>();
@@ -976,10 +1109,11 @@ public class QuestManager {
             progress.dailyQuestIds.add(pool.get(i).id);
         }
         clearDailyInventorySnapshots();
+        return true;
     }
 
     private static boolean isNetherDaily(Quest q) {
-        String s = (q.id + " " + q.item + " " + q.entity).toLowerCase();
+        String s = (q.id + " " + q.item + " " + q.entity + " " + q.block + " " + q.blockTag).toLowerCase(Locale.ROOT);
         return s.contains("nether") || s.contains("quartz") || s.contains("glowstone")
                 || s.contains("blackstone") || s.contains("basalt") || s.contains("crying_obsidian")
                 || s.contains("magma") || s.contains("blaze") || s.contains("ghast");
@@ -1020,13 +1154,19 @@ public class QuestManager {
         return total;
     }
 
+    public static String normalizeResourceId(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        return trimmed.startsWith("#") ? trimmed.substring(1) : trimmed;
+    }
+
     private boolean matchesItem(Quest quest, ItemStack stack) {
         if (quest.itemTag != null && !quest.itemTag.isBlank()) {
-            Identifier tagId = Identifier.tryParse(quest.itemTag);
+            Identifier tagId = Identifier.tryParse(normalizeResourceId(quest.itemTag));
             if (tagId != null && stack.isIn(TagKey.of(RegistryKeys.ITEM, tagId))) return true;
         }
         if (quest.item != null && !quest.item.isBlank()) {
-            Identifier itemId = Identifier.tryParse(quest.item);
+            Identifier itemId = Identifier.tryParse(normalizeResourceId(quest.item));
             if (itemId != null && Registries.ITEM.containsId(itemId)) {
                 Item target = Registries.ITEM.get(itemId);
                 return stack.isOf(target);
@@ -1037,11 +1177,11 @@ public class QuestManager {
 
     private boolean matchesBlock(Quest quest, BlockState state) {
         if (quest.blockTag != null && !quest.blockTag.isBlank()) {
-            Identifier tagId = Identifier.tryParse(quest.blockTag);
+            Identifier tagId = Identifier.tryParse(normalizeResourceId(quest.blockTag));
             if (tagId != null && state.isIn(TagKey.of(RegistryKeys.BLOCK, tagId))) return true;
         }
         if (quest.block != null && !quest.block.isBlank()) {
-            Identifier blockId = Identifier.tryParse(quest.block);
+            Identifier blockId = Identifier.tryParse(normalizeResourceId(quest.block));
             if (blockId != null && Registries.BLOCK.containsId(blockId)) {
                 Block target = Registries.BLOCK.get(blockId);
                 return state.isOf(target);
@@ -1052,13 +1192,13 @@ public class QuestManager {
 
     private boolean matchesEntity(Quest quest, EntityType<?> entityType) {
         if (quest.entity == null || quest.entity.isBlank()) return false;
-        Identifier id = Identifier.tryParse(quest.entity);
+        Identifier id = Identifier.tryParse(normalizeResourceId(quest.entity));
         return id != null && Registries.ENTITY_TYPE.containsId(id) && Registries.ENTITY_TYPE.get(id).equals(entityType);
     }
 
     private boolean matchesBiome(Quest quest, RegistryEntry<Biome> entry, String biomeId) {
         if (quest.biomeTag != null && !quest.biomeTag.isBlank()) {
-            Identifier tagId = Identifier.tryParse(quest.biomeTag);
+            Identifier tagId = Identifier.tryParse(normalizeResourceId(quest.biomeTag));
             if (tagId != null && entry.isIn(TagKey.of(RegistryKeys.BIOME, tagId))) return true;
         }
         return quest.biome != null && !quest.biome.isBlank() && quest.biome.equals(biomeId);

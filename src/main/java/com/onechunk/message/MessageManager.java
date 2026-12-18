@@ -32,16 +32,31 @@ public class MessageManager {
         this.configManager = configManager;
     }
 
+    public void broadcast(MinecraftServer server, Text message) {
+        if (server == null || message == null) return;
+        server.getPlayerManager().broadcast(message, false);
+    }
+
     public void broadcast(MinecraftServer server, String message) {
-        if (server == null || message == null || message.isBlank()) {
-            return;
-        }
+        if (server == null || message == null || message.isBlank()) return;
         server.getPlayerManager().broadcast(format(message), false);
+    }
+
+    public void send(ServerPlayerEntity player, Text message) {
+        if (player != null && message != null) {
+            player.sendMessage(message, false);
+        }
     }
 
     public void send(ServerPlayerEntity player, String message) {
         if (player != null && message != null && !message.isBlank()) {
             player.sendMessage(format(message), false);
+        }
+    }
+
+    public void actionBar(ServerPlayerEntity player, Text message) {
+        if (player != null && message != null) {
+            player.sendMessage(message, true);
         }
     }
 
@@ -51,15 +66,34 @@ public class MessageManager {
         }
     }
 
-    public void questCompleted(MinecraftServer server, ServerPlayerEntity actor, Quest quest, int chunks) {
-        if (server == null || quest == null) {
-            return;
+    private Text actorName(ServerPlayerEntity actor) {
+        return actor == null ? Text.translatable("msg.onechunk.team") : actor.getName();
+    }
+
+    private Text questName(Quest quest) {
+        String key = quest.resolvedTitleKey();
+        if (key != null && !key.isBlank()) {
+            return Text.translatableWithFallback(key, quest.displayName());
         }
-        String who = actor == null ? "Team" : actor.getName().getString();
-        String msg = configManager.getConfig().messages.questCompleted
-                .replace("{player}", who)
-                .replace("{quest}", quest.displayName())
-                .replace("{chunks}", Integer.toString(chunks));
+        return Text.literal(quest.displayName());
+    }
+
+    private Text chapterName(Chapter chapter) {
+        if (chapter.titleKey != null && !chapter.titleKey.isBlank()) {
+            return Text.translatableWithFallback(chapter.titleKey, chapter.displayName());
+        }
+        return Text.literal(chapter.displayName());
+    }
+
+    public void questCompleted(MinecraftServer server, ServerPlayerEntity actor, Quest quest, int chunks) {
+        if (server == null || quest == null) return;
+        String override = configManager.getConfig().messages.questCompleted;
+        Text msg = hasOverride(override)
+                ? format(override
+                        .replace("{player}", actor == null ? "Team" : actor.getName().getString())
+                        .replace("{quest}", quest.displayName())
+                        .replace("{chunks}", Integer.toString(chunks)))
+                : Text.translatable("msg.onechunk.quest_completed", actorName(actor), questName(quest), chunks);
         broadcast(server, msg);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
             actionBar(p, msg);
@@ -67,74 +101,98 @@ public class MessageManager {
         }
     }
 
-    public void chapterCompleted(MinecraftServer server, Chapter chapter, int bonusChunks) {
-        if (server == null || chapter == null) {
-            return;
+    public void chapterCompleted(MinecraftServer server, Chapter chapter, int bonusChunks, boolean finaleDragonFollows) {
+        if (server == null || chapter == null) return;
+        String override = configManager.getConfig().messages.chapterCompleted;
+        Text msg;
+        if (bonusChunks > 0 && hasOverride(override)) {
+            msg = format(override
+                    .replace("{chapter}", chapter.displayName())
+                    .replace("{chunks}", Integer.toString(bonusChunks)));
+        } else if (bonusChunks > 0) {
+            msg = Text.translatable("msg.onechunk.chapter_completed_bonus", chapterName(chapter), bonusChunks);
+        } else {
+            msg = Text.translatable("msg.onechunk.chapter_completed", chapterName(chapter));
         }
-        String msg = bonusChunks > 0
-                ? configManager.getConfig().messages.chapterCompleted
-                        .replace("{chapter}", chapter.displayName())
-                        .replace("{chunks}", Integer.toString(bonusChunks))
-                : "&6&lChapter Complete! &f" + chapter.displayName();
-        String subtitle = bonusChunks > 0
-                ? "&b+" + bonusChunks + " bonus chunk(s)"
-                : "&aFinale complete!";
         broadcast(server, msg);
+
+        Text subtitle = bonusChunks > 0
+                ? Text.translatable("msg.onechunk.chapter_subtitle_bonus", bonusChunks).formatted(Formatting.AQUA)
+                : Text.translatable("msg.onechunk.chapter_subtitle_done").formatted(Formatting.GREEN);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
-            p.networkHandler.sendPacket(new TitleFadeS2CPacket(8, 45, 12));
-            p.networkHandler.sendPacket(new TitleS2CPacket(format("&6&l" + chapter.displayName())));
-            p.networkHandler.sendPacket(new SubtitleS2CPacket(format(subtitle)));
+            if (!finaleDragonFollows) {
+                p.networkHandler.sendPacket(new TitleFadeS2CPacket(8, 45, 12));
+                p.networkHandler.sendPacket(new TitleS2CPacket(chapterName(chapter).copy().formatted(Formatting.GOLD, Formatting.BOLD)));
+                p.networkHandler.sendPacket(new SubtitleS2CPacket(subtitle));
+            }
             playSound(p, configManager.getConfig().sounds.chapterCompleted);
         }
     }
 
     public void dragonDefeated(MinecraftServer server, ServerPlayerEntity killer) {
-        String who = killer == null ? "Team" : killer.getName().getString();
-        String msg = configManager.getConfig().messages.dragonDefeated.replace("{player}", who);
+        String override = configManager.getConfig().messages.dragonDefeated;
+        Text msg = hasOverride(override)
+                ? format(override.replace("{player}", killer == null ? "Team" : killer.getName().getString()))
+                : Text.translatable("msg.onechunk.dragon_defeated", actorName(killer));
         broadcast(server, msg);
+        Text title = Text.translatable("msg.onechunk.dragon_title").formatted(Formatting.LIGHT_PURPLE, Formatting.BOLD);
+        Text subtitle = Text.translatable("msg.onechunk.dragon_subtitle").formatted(Formatting.AQUA);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
             p.networkHandler.sendPacket(new TitleFadeS2CPacket(10, 65, 20));
-            p.networkHandler.sendPacket(new TitleS2CPacket(format("&d&lDragon Defeated!")));
-            p.networkHandler.sendPacket(new SubtitleS2CPacket(format("&bWorld Core granted — your choice!")));
+            p.networkHandler.sendPacket(new TitleS2CPacket(title));
+            p.networkHandler.sendPacket(new SubtitleS2CPacket(subtitle));
             playSound(p, configManager.getConfig().sounds.questlineCompleted);
         }
     }
 
     public void questlineCompleted(MinecraftServer server) {
-        String msg = configManager.getConfig().messages.questlineCompleted;
+        String override = configManager.getConfig().messages.questlineCompleted;
+        Text msg = hasOverride(override)
+                ? format(override)
+                : Text.translatable("msg.onechunk.world_unbound");
         broadcast(server, msg);
+        Text title = Text.translatable("msg.onechunk.unbound_title").formatted(Formatting.GOLD, Formatting.BOLD);
+        Text subtitle = Text.translatable("msg.onechunk.unbound_subtitle").formatted(Formatting.GREEN);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
             p.networkHandler.sendPacket(new TitleFadeS2CPacket(10, 70, 20));
-            p.networkHandler.sendPacket(new TitleS2CPacket(format("&6&lFree the End!")));
-            p.networkHandler.sendPacket(new SubtitleS2CPacket(format("&aThe whole world is open.")));
+            p.networkHandler.sendPacket(new TitleS2CPacket(title));
+            p.networkHandler.sendPacket(new SubtitleS2CPacket(subtitle));
             actionBar(p, msg);
             playSound(p, configManager.getConfig().sounds.questlineCompleted);
         }
     }
 
-    public void chunksAdded(ServerPlayerEntity player, int chunks, String reason) {
-        String msg = configManager.getConfig().messages.chunksAdded
-                .replace("{chunks}", Integer.toString(chunks))
-                .replace("{reason}", reason == null ? "" : reason);
-        send(player, msg);
+    public void chunksAdded(ServerPlayerEntity player, int chunks, Text reason) {
+        String override = configManager.getConfig().messages.chunksAdded;
+        if (hasOverride(override)) {
+            send(player, override
+                    .replace("{chunks}", Integer.toString(chunks))
+                    .replace("{reason}", reason == null ? "" : reason.getString()));
+        } else {
+            send(player, Text.translatable("msg.onechunk.chunks_added", chunks, reason == null ? Text.empty() : reason));
+        }
     }
 
     public void dailyStarted(MinecraftServer server) {
-        broadcast(server, configManager.getConfig().messages.dailyStarted);
+        String override = configManager.getConfig().messages.dailyStarted;
+        Text msg = hasOverride(override)
+                ? format(override)
+                : Text.translatable("msg.onechunk.daily_started");
+        broadcast(server, msg);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
             playSound(p, configManager.getConfig().sounds.dailyStarted);
         }
     }
 
     public void dailyCompleted(MinecraftServer server, ServerPlayerEntity actor, Quest quest, int chunks) {
-        if (server == null || quest == null) {
-            return;
-        }
-        String who = actor == null ? "Team" : actor.getName().getString();
-        String msg = configManager.getConfig().messages.dailyCompleted
-                .replace("{player}", who)
-                .replace("{quest}", quest.displayName())
-                .replace("{chunks}", Integer.toString(chunks));
+        if (server == null || quest == null) return;
+        String override = configManager.getConfig().messages.dailyCompleted;
+        Text msg = hasOverride(override)
+                ? format(override
+                        .replace("{player}", actor == null ? "Team" : actor.getName().getString())
+                        .replace("{quest}", quest.displayName())
+                        .replace("{chunks}", Integer.toString(chunks)))
+                : Text.translatable("msg.onechunk.daily_completed", actorName(actor), questName(quest), chunks);
         broadcast(server, msg);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
             actionBar(p, msg);
@@ -143,9 +201,12 @@ public class MessageManager {
     }
 
     public void dailySweep(MinecraftServer server, int streak, int bonusChunks) {
-        String msg = configManager.getConfig().messages.dailySweep
-                .replace("{streak}", Integer.toString(streak))
-                .replace("{chunks}", Integer.toString(bonusChunks));
+        String override = configManager.getConfig().messages.dailySweep;
+        Text msg = hasOverride(override)
+                ? format(override
+                        .replace("{streak}", Integer.toString(streak))
+                        .replace("{chunks}", Integer.toString(bonusChunks)))
+                : Text.translatable("msg.onechunk.daily_sweep", streak, bonusChunks);
         broadcast(server, msg);
         for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
             playSound(p, configManager.getConfig().sounds.chapterCompleted);
@@ -153,48 +214,80 @@ public class MessageManager {
     }
 
     public void expanded(ServerPlayerEntity player, String direction, int chunks, int pending) {
-        String msg = configManager.getConfig().messages.expanded
-                .replace("{direction}", direction)
-                .replace("{chunks}", Integer.toString(chunks))
-                .replace("{pending}", Integer.toString(pending));
+        String override = configManager.getConfig().messages.expanded;
+        Text dirText = Text.translatableWithFallback("dir.onechunk." + direction, direction);
+        Text msg = hasOverride(override)
+                ? format(override
+                        .replace("{direction}", direction)
+                        .replace("{chunks}", Integer.toString(chunks))
+                        .replace("{pending}", Integer.toString(pending)))
+                : Text.translatable("msg.onechunk.expanded", dirText, chunks, pending);
         send(player, msg);
         actionBar(player, msg);
         playSound(player, configManager.getConfig().sounds.adminAction);
     }
 
     public void noPendingChunks(ServerPlayerEntity player) {
-        send(player, configManager.getConfig().messages.noPendingChunks);
+        String override = configManager.getConfig().messages.noPendingChunks;
+        Text msg = hasOverride(override)
+                ? format(override)
+                : Text.translatable("msg.onechunk.no_pending_chunks");
+        send(player, msg);
+        actionBar(player, msg);
     }
 
     public void chunkOpened(ServerPlayerEntity player, int chunkX, int chunkZ, int pending) {
-        String msg = configManager.getConfig().messages.chunkOpened
-                .replace("{x}", Integer.toString(chunkX))
-                .replace("{z}", Integer.toString(chunkZ))
-                .replace("{pending}", Integer.toString(pending));
+        String override = configManager.getConfig().messages.chunkOpened;
+        Text msg = hasOverride(override)
+                ? format(override
+                        .replace("{x}", Integer.toString(chunkX))
+                        .replace("{z}", Integer.toString(chunkZ))
+                        .replace("{pending}", Integer.toString(pending)))
+                : Text.translatable("msg.onechunk.chunk_opened", chunkX, chunkZ, pending);
         send(player, msg);
         actionBar(player, msg);
         playSound(player, configManager.getConfig().sounds.adminAction);
     }
 
     public void chunkOpenFailed(ServerPlayerEntity player) {
-        actionBar(player, configManager.getConfig().messages.chunkOpenFailed);
+        String override = configManager.getConfig().messages.chunkOpenFailed;
+        Text msg = hasOverride(override)
+                ? format(override)
+                : Text.translatable("msg.onechunk.chunk_open_failed");
+        actionBar(player, msg);
+    }
+
+    public void chunkOpenDimensionBlocked(ServerPlayerEntity player) {
+        actionBar(player, Text.translatable("msg.onechunk.expand_wrong_dimension").formatted(Formatting.RED));
     }
 
     public void advancementReward(ServerPlayerEntity player, AdvancementEntry advancement, int chunks) {
-        String name = Advancement.getNameFromIdentity(advancement).getString();
-        String msg = configManager.getConfig().messages.advancementReward
-                .replace("{advancement}", name)
-                .replace("{chunks}", Integer.toString(chunks));
+        Text name = Advancement.getNameFromIdentity(advancement);
+        String override = configManager.getConfig().messages.advancementReward;
+        Text msg = hasOverride(override)
+                ? format(override
+                        .replace("{advancement}", name.getString())
+                        .replace("{chunks}", Integer.toString(chunks)))
+                : Text.translatable("msg.onechunk.advancement_reward", name, chunks);
         actionBar(player, msg);
         playSound(player, configManager.getConfig().sounds.advancementReward);
     }
 
     public void welcome(ServerPlayerEntity player) {
         OnechunkConfig.MessageConfig messages = configManager.getConfig().messages;
+        Text title = hasOverride(messages.welcomeTitle)
+                ? format(messages.welcomeTitle)
+                : Text.translatable("msg.onechunk.welcome_title").formatted(Formatting.AQUA, Formatting.BOLD);
+        Text subtitle = hasOverride(messages.welcomeSubtitle)
+                ? format(messages.welcomeSubtitle)
+                : Text.translatable("msg.onechunk.welcome_subtitle").formatted(Formatting.GRAY);
+        Text chat = hasOverride(messages.welcomeChat)
+                ? format(messages.welcomeChat)
+                : Text.translatable("msg.onechunk.welcome_chat");
         player.networkHandler.sendPacket(new TitleFadeS2CPacket(10, 55, 15));
-        player.networkHandler.sendPacket(new TitleS2CPacket(format(messages.welcomeTitle)));
-        player.networkHandler.sendPacket(new SubtitleS2CPacket(format(messages.welcomeSubtitle)));
-        send(player, messages.welcomeChat);
+        player.networkHandler.sendPacket(new TitleS2CPacket(title));
+        player.networkHandler.sendPacket(new SubtitleS2CPacket(subtitle));
+        send(player, chat);
         player.sendMessage(quickButtonsRow(), false);
         playSound(player, configManager.getConfig().sounds.welcome);
     }
@@ -203,7 +296,7 @@ public class MessageManager {
         return Text.empty()
                 .append(commandButton("chat.onechunk.btn.journal", "/onechunk ui 0", "chat.onechunk.btn.journal.hover", Formatting.AQUA))
                 .append(Text.literal("  "))
-                .append(commandButton("chat.onechunk.btn.daily", "/onechunk daily", "chat.onechunk.btn.daily.hover", Formatting.GOLD))
+                .append(commandButton("chat.onechunk.btn.daily", "/onechunk ui 1", "chat.onechunk.btn.daily.hover", Formatting.GOLD))
                 .append(Text.literal("  "))
                 .append(commandButton("chat.onechunk.btn.map", "/onechunk ui 2", "chat.onechunk.btn.map.hover", Formatting.GREEN));
     }
@@ -226,14 +319,24 @@ public class MessageManager {
         }
     }
 
-    public String formatProgress(Quest quest, int progress) {
+    public Text formatProgress(Quest quest, int progress) {
         if (quest == null) {
-            return configManager.getConfig().messages.allQuestsCompleted;
+            String override = configManager.getConfig().messages.allQuestsCompleted;
+            return hasOverride(override) ? format(override) : Text.translatable("msg.onechunk.all_quests_completed");
         }
-        return configManager.getConfig().messages.questProgress
-                .replace("{quest}", quest.displayName())
-                .replace("{progress}", Integer.toString(progress))
-                .replace("{amount}", Integer.toString(Math.max(1, quest.amount)));
+        String override = configManager.getConfig().messages.questProgress;
+        int amount = Math.max(1, quest.amount);
+        if (hasOverride(override)) {
+            return format(override
+                    .replace("{quest}", quest.displayName())
+                    .replace("{progress}", Integer.toString(progress))
+                    .replace("{amount}", Integer.toString(amount)));
+        }
+        return Text.translatable("msg.onechunk.quest_progress", questName(quest), progress, amount);
+    }
+
+    private boolean hasOverride(String value) {
+        return value != null && !value.isBlank();
     }
 
     private void playSound(ServerPlayerEntity player, String soundId) {
@@ -277,22 +380,16 @@ public class MessageManager {
     }
 
     private void appendSegment(MutableText result, StringBuilder segment, List<Formatting> active) {
-        if (segment.isEmpty()) {
-            return;
-        }
+        if (segment.isEmpty()) return;
         result.append(Text.literal(segment.toString()).formatted(active.toArray(Formatting[]::new)));
         segment.setLength(0);
     }
 
     private Optional<SoundEvent> soundFromId(String id) {
-        if (id == null || id.isBlank()) {
-            return Optional.empty();
-        }
+        if (id == null || id.isBlank()) return Optional.empty();
         try {
             Identifier identifier = Identifier.of(id);
-            if (!Registries.SOUND_EVENT.containsId(identifier)) {
-                return Optional.empty();
-            }
+            if (!Registries.SOUND_EVENT.containsId(identifier)) return Optional.empty();
             return Optional.of(Registries.SOUND_EVENT.get(identifier));
         } catch (Exception ignored) {
             return Optional.empty();
