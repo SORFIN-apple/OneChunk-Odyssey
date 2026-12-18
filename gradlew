@@ -28,8 +28,6 @@ case "`uname`" in
   NONSTOP* ) nonstop=true ;;
 esac
 
-CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
-
 if [ -z "$APP_HOME" ] ; then
   PRG="$0"
   while [ -h "$PRG" ] ; do
@@ -46,6 +44,8 @@ if [ -z "$APP_HOME" ] ; then
   APP_HOME="`cd "$APP_HOME" && pwd -P`"
   cd "$SAVED" >/dev/null
 fi
+
+CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
 
 APP_BASE_NAME=${0##*/}
 
