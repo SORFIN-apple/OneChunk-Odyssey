@@ -1,21 +1,26 @@
 {
   "schemaVersion": 1,
-  "id": "chunkbound",
+  "id": "onechunk",
   "version": "${version}",
   "name": "Onechunk Odyssey",
-  "description": "A Fabric challenge mod where quests unlock new chunks around a one-chunk world.",
+  "description": "Rebirth of the one-chunk void survival challenge: interactive Quest Journal UI, HUD tracker, 2D Chunk Atlas with biome scouting, chapters, daily streaks, and Nether 2x2 expansion.",
   "authors": [
+    "SORFIN",
     "Onechunk Odyssey contributors"
   ],
-  "contact": {},
+  "contact": {
+    "homepage": "https://modrinth.com/mod/onechunk-odyssey",
+    "sources": "https://github.com/SORFIN-apple/OneChunk-Odyssey",
+    "issues": "https://github.com/SORFIN-apple/OneChunk-Odyssey/issues"
+  },
   "license": "Apache-2.0",
   "environment": "*",
   "entrypoints": {
     "main": [
-      "com.chunkbound.ChunkboundMod"
+      "com.onechunk.OnechunkMod"
     ],
     "client": [
-      "com.chunkbound.client.ChunkboundClient"
+      "com.onechunk.client.OnechunkClient"
     ]
   },
   "depends": {

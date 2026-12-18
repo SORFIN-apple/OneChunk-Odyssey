@@ -1,45 +1,48 @@
-# Onechunk Odyssey
+# Onechunk Odyssey — Rebirth (2.0.0)
 
-Onechunk Odyssey is a Minecraft Fabric challenge mod. A new world starts inside one available chunk around world spawn. Quests and key vanilla advancements give expansion chunks; players choose where to place them.
+Onechunk Odyssey starts you in a single playable chunk surrounded by void. Complete quests across 5 chapters and daily goals, scout neighboring biomes, earn Chunk Expanders, and choose where your world grows next — now with a full **Quest Journal UI**, **HUD tracker**, and **interactive 2D Chunk Map**.
 
-Internal mod id: `chunkbound`.
+Internal mod id: `onechunk`.
 
-## Target
+## Requirements
 
-- Minecraft 1.21.1
-- Fabric Loader
-- Java 21
-- Gradle / Gradle Wrapper
-- Works on singleplayer and dedicated server
+- Minecraft `1.21.1`
+- Fabric Loader `>=0.16.0`
+- Fabric API
+- Java `21`
 
-## Features
+## What's New in 2.0.0 (Rebirth)
 
-- Starts with one tracked chunk in the Overworld.
-- In `void-chunk-mode`, closed Overworld chunks are snapshotted and replaced with empty chunk sections.
-- Rewards create pending expansion chunks instead of expanding from a central radius.
-- Quest and advancement rewards give Chunk Expander items.
-- Default config ships with 41 main quests and 58 daily pool quests.
-- Each Minecraft day rolls 5 daily goals from the configured daily pool.
-- Players hold a Chunk Expander, aim at a locked neighboring chunk, and right-click to open it.
-- `/chunkbound expand <north|south|east|west> [amount]` remains available as a command fallback.
-- The allowed area is tracked as real chunk bounds.
-- There is no movement-stopping border by default.
-- There is no instant-kill zone around opened chunks; falling only hurts because the closed chunk is actually empty.
-- Vanilla world border is only a legacy helper when `use-world-border` is enabled.
-- Duplicate milestone quests were removed in favor of vanilla advancement rewards.
-- Progress is shown in the actionbar; chat is reserved for chunk-ready and expansion messages.
-- Resource quests such as logs, stone, coal ore, and iron ore count mined blocks, similar to Minecraft statistics.
-- Item quests track the best inventory count seen for that quest, so dropping and picking up the same stack does not duplicate progress.
-- Killing the Ender Dragon completes the challenge and opens the whole Overworld.
-- Messages support Minecraft-style color codes like `&a`, `&b`, `&l`.
+- **Odyssey Journal UI (`J`):** 4-tab dark panel (`Chapters`, `Daily`, `Map`, `Milestones`) with item icons, progress bars, filters, and quest pinning.
+- **Compact HUD Tracker (`H`):** pin up to 3 quests (or auto-track your next active goal), ready expansions count, daily progress, and countdown timer.
+- **Interactive 2D Chunk Atlas & Biome Scouting:** see open chunks and adjacent locked neighbors tinted by real biome with water/lava/container hints, pan/zoom, and click to expand directly.
+- **Smart Chunk Expander Preview:** green = valid neighbor, amber = Nether `2×2` footprint, red = blocked or no charges, plus a live crosshair scout chip.
+- **5 Chapters + Bonus Rewards:** `I. First Light`, `II. Iron Age`, `III. Deep Earth`, `IV. The Nether`, `V. Free the End`.
+- **Optional World Unbind (`World Core`):** defeating the Ender Dragon grants the fireproof **World Core** to the killer instead of forcing the world open — keep farming chunks forever, or **Sneak + Right-Click** the World Core whenever you want to restore the whole world.
+- **Daily Streaks & Daily Sweep Bonus:** complete all 5 daily quests for bonus chunks and build your streak; dailies stay visible even after finishing all chapters.
+- **Full EN / RU Localization:** translated UI, chapters, quests, tooltips, and keybinds (`en_us.json`, `ru_ru.json`).
+- **Fixed Legacy Issues:** clean `onechunk` mod id and `/onechunk` command, clean Apache-2.0 `LICENSE`, clickable chat shortcuts, and legacy `1.0.0`/`chunkbound` save migration.
 
-## Build
+## Quick Controls
+
+| Input | Action |
+|---|---|
+| `J` | Open Odyssey Journal (`Chapters`, `Daily`, `Map`, `Milestones`) |
+| `H` | Toggle compact HUD tracker |
+| Right-click with `Chunk Expander` | Open the aimed locked neighboring chunk (Overworld or Nether `2×2`) |
+| `/onechunk` | Open Odyssey Journal (or status in server console) |
+| `/onechunk quest` | Compact active quest list + clickable buttons |
+| `/onechunk daily` | Today's 5 daily quests, streak, and reset countdown |
+
+Full command list: [Commands](docs/wiki/Commands.md).
+
+## Build & Verify
 
 ```powershell
-.\gradlew.bat build
+.\gradlew.bat check build
 ```
 
-The mod jar is created in `build/libs/`, for example `OnechunkOdyssey-Fabric-1.21.1-1.0.0.jar`.
+Output jar: `build/libs/OnechunkOdyssey-Fabric-1.21.1-2.0.0.jar`.
 
 ## Documentation
 
@@ -49,85 +52,8 @@ The mod jar is created in `build/libs/`, for example `OnechunkOdyssey-Fabric-1.2
 - [Multiplayer](docs/wiki/Multiplayer.md)
 - [Troubleshooting](docs/wiki/Troubleshooting.md)
 - [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md)
-
-## Commands
-
-- `/chunkbound status` - show opened chunks, pending chunks, completed quests, and quest list.
-- `/chunkbound quest` - show unfinished quest progress.
-- `/chunkbound expand <north|south|east|west> [amount]` - spend pending chunks in a direction without the item.
-- `/chunkbound tool` - give yourself a Chunk Expander for testing.
-- `/chunkbound reload` - reload config and reapply the world mode.
-- `/chunkbound reset` - reset progress to the spawn chunk.
-- `/chunkbound addchunks <amount>` - add pending expansion chunks.
-- `/chunkbound completequest` - complete the first unfinished quest immediately.
-
-## Advancement Rewards
-
-Onechunk Odyssey only rewards explicitly configured vanilla advancements. Recipe and root/category advancements are ignored, so opening an advancement tab never gives chunks by itself.
-
-Important defaults:
-
-- `minecraft:story/mine_diamond` (`Diamonds!`) gives `+4 expansion chunks`.
-- `minecraft:story/form_obsidian` gives `+3`.
-- `minecraft:story/enter_the_nether` gives `+7`.
-- `minecraft:nether/obtain_blaze_rod` gives `+4`.
-- `minecraft:end/kill_dragon` completes Onechunk Odyssey and opens the whole world.
-
-The full quest and advancement reward list is in `СПИСОК ЗАДАНИЙ.txt`.
-
-## Config Highlights
-
-```json
-{
-  "enabled": true,
-  "starting-radius-chunks": 0,
-  "chunks-per-quest": 1,
-  "questline-completion-reward-chunks": 0,
-  "use-world-border": false,
-  "void-chunk-mode": true,
-  "void-work-blocks-per-tick": 1024,
-  "daily": {
-    "enabled": true,
-    "quests-per-day": 5,
-    "reward-chunks": 1
-  },
-  "advancements": {
-    "enabled": true,
-    "reward-chunks": 0,
-    "special-rewards": {
-      "minecraft:story/mine_diamond": 4,
-      "minecraft:story/enter_the_nether": 7,
-      "minecraft:nether/obtain_blaze_rod": 4
-    }
-  }
-}
-```
-
-## Void Chunk Mode
-
-When `void-chunk-mode` is enabled, closed Overworld chunks are first generated by Minecraft as real chunks, saved as compressed snapshots, then replaced with empty chunk sections before normal gameplay. Closed chunks are kept as a runtime void mask and are not marked for vanilla chunk saving; the real terrain is preserved in Onechunk Odyssey snapshots until the player expands into that chunk. Fresh worlds initialize around the first real player spawn so the challenge begins as a single playable chunk surrounded by void.
-
-Hidden chunk snapshots are stored inside the world save under `chunkbound_hidden_chunks/overworld/`.
-
-When the player spends an expansion chunk, the chosen neighbor chunk is restored from its snapshot.
-
-After `minecraft:end/kill_dragon`, Onechunk Odyssey restores saved hidden chunk snapshots, stops voiding new Overworld chunks, clears the world border helper, and leaves normal world generation open.
+- [Modrinth Listing Notes](docs/MODRINTH.md)
 
 ## License
 
-Onechunk Odyssey is licensed under the Apache License 2.0.
-
-## Quest Types
-
-- `MINE_BLOCK` uses `block` or `block-tag`.
-- `COLLECT_ITEM` uses `item` or `item-tag` and counts gained items over time, not the current inventory total.
-- `CRAFT_ITEM` uses `item` and counts gained crafted items over time, not the current inventory total.
-- `KILL_MOB` uses `entity`.
-- `ADVANCEMENT` uses `advancement`, for custom configs.
-
-## Daily Goals
-
-Daily goals refresh once per Minecraft day in the Overworld. The mod stores the active daily quest ids, progress, completed daily goals, and the current day in world progress, so server restarts keep the same daily set until the next day.
-
-Daily goals use the same quest types as normal quests. Mined-block daily goals count block breaks; item and craft daily goals count gains after the player's first inventory scan for that day, so logging in with a full stack does not instantly complete them.
+Apache License 2.0 — see [LICENSE](LICENSE).

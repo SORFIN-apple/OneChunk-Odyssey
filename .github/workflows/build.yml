@@ -23,6 +23,5 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Build
-        run: ./gradlew build --console=plain
-
+      - name: Build and verify
+        run: ./gradlew check build --console=plain

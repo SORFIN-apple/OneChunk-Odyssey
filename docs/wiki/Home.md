@@ -1,6 +1,6 @@
 # Onechunk Odyssey Wiki
 
-Onechunk Odyssey is a Fabric survival challenge mod where the world starts as one playable chunk surrounded by void. Complete quests, earn Chunk Expanders, and choose which neighboring chunks open next.
+Onechunk Odyssey (`2.0.0 — Rebirth`) is a Fabric survival challenge mod where your world begins as a single playable chunk surrounded by void.
 
 ## Pages
 
@@ -10,3 +10,9 @@ Onechunk Odyssey is a Fabric survival challenge mod where the world starts as on
 - [Multiplayer](Multiplayer.md)
 - [Troubleshooting](Troubleshooting.md)
 
+## Quick Info
+
+- **Minecraft:** 1.21.1 (Fabric, Java 21)
+- **Journal UI:** press `J` (or `/onechunk`)
+- **HUD Toggle:** press `H`
+- **Commands:** `/onechunk quest`, `/onechunk daily`, `/onechunk status`

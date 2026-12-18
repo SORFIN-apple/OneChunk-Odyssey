@@ -1,26 +1,37 @@
 # Changelog
 
-## 1.0.0 - First Adventure Release
+## 2.0.0 — Rebirth
 
-First public release of Onechunk Odyssey.
+A full overhaul of Onechunk Odyssey turning it from a chat-command challenge into a polished visual survival experience.
 
 ### Added
+- **Odyssey Journal UI (`J`):** 4 tabs (`Chapters`, `Daily`, `Map`, `Milestones`) with item icons, progress bars, filters (`Active`/`All`/`Done`), and quest pinning.
+- **Compact HUD Tracker (`H`):** shows up to 3 pinned quests (or the next active main quest), ready expansions, and daily progress/countdown.
+- **Interactive 2D Chunk Map:** pan/zoom map of open chunks and scouted frontier neighbors with biome colors, water/lava/container hints, and one-click expansion.
+- **Smart Chunk Expander Preview & Scout Chip:** color-coded wireframe preview (green = openable, amber = Nether 2×2, red = invalid/no charges) and crosshair biome readout.
+- **5 Chapters with Milestone Bonuses:** `I. First Light`, `II. Iron Age`, `III. Deep Earth`, `IV. The Nether`, `V. Free the End`.
+- **World Core (`onechunk:world_core`):** defeating the Ender Dragon now grants a fireproof, enchanted **World Core** to the killer instead of auto-opening the world. Keep expanding chunk by chunk as long as you want, or **Sneak + Right-Click** the World Core to restore all hidden chunks permanently. (Admin recovery command: `/onechunk worldcore`.)
+- **Daily Sweep Bonus & Streak:** finishing all 5 dailies awards bonus chunks and grows the world streak counter.
+- **Biome Visit Quest Type (`VISIT_BIOME`):** supports both exact biome IDs and biome tags (e.g., `#minecraft:is_nether`).
+- **New Commands:** `/onechunk` (opens UI), `/onechunk ui [tab]`, `/onechunk daily`, `/onechunk rerolldaily`, plus clickable chat shortcut buttons.
+- **Full EN/RU Localization:** chapters, quests, tooltips, keybinds, and all UI labels moved to `en_us.json` and `ru_ru.json`.
+- **Automated Logic Check:** zero-dependency `logicCheck` task wired into `gradlew check`.
 
-- Start each new world from a single playable chunk surrounded by void.
-- Unlock new chunks by completing quests and earning Chunk Expanders.
-- Use the Chunk Expander item to choose exactly which neighboring chunk opens next.
-- Added a main questline with exploration, mining, crafting, combat, farming, and Nether progression goals.
-- Added daily quests: each Minecraft day rolls 5 extra goals from a larger quest pool.
-- Added vanilla advancement rewards for selected major milestones.
-- Defeating the Ender Dragon completes the challenge and opens the full world.
-- Added multiplayer support with shared world progress.
-- Added commands for status, quest info, admin progress control, reloads, and testing tools.
-- Added persistent world progress, opened chunks, hidden chunk snapshots, quest progress, daily quests, and rewarded advancements.
-- Added chat/actionbar feedback and sound effects for quest progress, rewards, expansion, and challenge completion.
+### Changed
+- Unified codebase, assets, config, and storage under `onechunk` (`com.onechunk`, `config/onechunk.json`, `onechunk_progress.json`, `onechunk_hidden_chunks/`), with automatic fallback reading from legacy `chunkbound_*` saves/snapshots.
+- Inventory scanning throttled to every 5 ticks (instead of every tick).
+- Restored and unified `1.1.0` features in the public repo: Nether 2×2 mapping, any-order quests, drop/pickup exploit protection, safe surface spawn recovery, and level-up completion sound.
 
-### Notes
+### Fixed
+- `/onechunk quest` no longer hides daily quests after finishing the main questline.
+- Welcome message now explicitly tells new players to press `[J]` or run `/onechunk quest` / `/onechunk daily`.
+- Resolved committed merge conflict markers in `LICENSE`.
+- Removed dead `/chunkbound` and missing `СПИСОК ЗАДАНИЙ.txt` references from docs.
 
-- Built for Minecraft 1.21.1, Fabric Loader, Fabric API, and Java 21.
-- Multiplayer uses one shared questline and one shared world progression state.
-- Best played on a fresh world.
+## 1.1.0
 
+- Expanded main/daily quests, Nether 2×2 expansion, any-order main quests, level-up sound, singleplayer leak and void-chunk fixes. (Published on Modrinth; now consolidated into 2.0.0 source.)
+
+## 1.0.0
+
+- Initial public release of Onechunk Odyssey (formerly Chunkbound).

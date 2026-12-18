@@ -1,26 +1,14 @@
 # Troubleshooting
 
-## The World Saves Forever
+## Old `/chunkbound` command does not work
+In `1.1.0+` and `2.0.0`, the command is **`/onechunk`**. Press **`J`** to open the Odyssey Journal, or run `/onechunk quest` / `/onechunk daily`.
 
-This usually means something went wrong while hiding or restoring chunks. Please report it with:
+## I cannot open a neighboring chunk from the Map
+- Make sure you have at least `1 ready` expansion chunk (complete a quest, daily, or advancement).
+- You can only expand **cardinally adjacent** chunks (North, South, East, West) — not diagonals.
 
-- latest log
-- steps before leaving the world/server
-- whether it happened in singleplayer or on a dedicated server
-- the Onechunk Odyssey version
+## Hidden chunks look like plains / void on older `1.0.0` worlds
+`2.0.0` reads legacy `chunkbound_progress.json` and `chunkbound_hidden_chunks/` automatically and populates biome scouting for frontier neighbors on join.
 
-## I Did Not Get a Chunk Expander
-
-Check:
-
-- `/chunkbound status`
-- `/chunkbound quest`
-- whether the quest was already completed by another player
-- whether your inventory was full
-
-If inventory is full, the item should drop near the player.
-
-## An Advancement Gave Chunks Unexpectedly
-
-Only configured vanilla advancement ids should give chunks. Recipe and root/category advancements are ignored. Please report the exact advancement name and include the latest log if this happens.
-
+## Fresh world spawn feels wrong
+Run `/onechunk reset` (OP level 2) to re-anchor the starting chunk cleanly around a safe surface spot.
